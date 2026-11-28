@@ -61,8 +61,20 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > keystore.jks
-          ls -la keystore.jks
+          curl -fL -o keystore.b64 "https://muse.ai/files/1405664769305067/2108543416460440/5hudqm84huk5cc744623qt2z/maknouni-keystore-base64.txt"
+          base64 -d keystore.b64 > "$GITHUB_WORKSPACE/keystore.jks"
+          echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/keystore.jks" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+
+      - name: Verify restored keystore
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+        run: |
+          ls -l "$GITHUB_WORKSPACE/keystore.jks"
+          sha256sum "$GITHUB_WORKSPACE/keystore.jks"
+          keytool -list -keystore "$GITHUB_WORKSPACE/keystore.jks" -storepass "$STORE_PASSWORD"
 
       - name: Inject local.properties and bump version
         run: |
@@ -97,6 +109,13 @@ jobs:
           ./gradlew assembleFullRelease --stacktrace
           ls -la app/build/outputs/apk/full/release/
 
+      - name: Verify APK signature
+        run: |
+          APK=$(ls ahmadi-source/app/build/outputs/apk/full/release/*universal*.apk)
+          CERT=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" | grep 'SHA-256 digest' | head -1)
+          echo "$CERT"
+          echo "$CERT" | grep -qi '7fa43d647db800386bd384ed21b1603c4f87c9f552ab940cd92f338e620dc0ce' || { echo "::error::APK is not signed with the Maknouni key (install-as-update would fail)"; exit 1; }
+
       - name: Find and rename APK
         run: |
           APK=$(ls ahmadi-source/app/build/outputs/apk/full/release/*universal*.apk)
@@ -116,15 +135,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create v2.3.18 --title "Alahmady v2.3.18 (versionCode 28)" \
-            --notes "Alahmady v2.3.18 — universal release APK, signed with the Maknouni shared keystore.
-          
-          Updates in this build:
-          - Fixed: forced-update dialog no longer shows an empty version / wrong update link (it now opens Ahmed's own update site).
-          - Home: compact layout — search bar + tabs on one row, smaller header and icons, no empty gaps, and the category chips stay visible below it.
-          - Search: results now show the correct app icon and update the grid live as you type.
-          - Fixed: opening an app no longer crashes (bad cast in the app card) or opens a wrong/black screen (the detail screen now opens inside the same app, not as a separate activity).
-          - Notifications: reliable — scheduled once at 10:00, one daily notification max, opens the correct app; notification permission is requested on first open.
-          - Home grid: loads 25 apps at a time (infinite scroll), the search results header shows the count, and the app card layout is unchanged.
-          - Site: the store's own update site is https://ahmadi-updates-gamma.vercel.app (replacing the old update site)." \
+            --notes "Alahmady v2.3.18 — Hifz panel auto-hides while recording (tap the page to show it for 2 seconds); the Quran player is now full-screen (the Home/Quran/Settings tabs stay hidden while the player is open); Hifz words stay visible while reciting; spoken pre-adhan notice says the next prayer aloud." \
             alahmady-v2.3.18.apk
           gh release upload v2.3.18 alahmady-v2.3.18.apk --clobber
