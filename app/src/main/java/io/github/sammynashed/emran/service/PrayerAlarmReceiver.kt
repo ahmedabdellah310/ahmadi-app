@@ -211,7 +211,7 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    /** Says "اقتربت صلاة X" out loud, then lets the speech engine go. Silent if the phone has no Arabic voice. */
+    /** Says "اقتربت صلاة X" out loud, then lets the speech engine go. If the phone has no Arabic voice, a bundled recording says it instead (v2.3.17). */
     private fun speakNear(context: Context, prayerName: String) {
         val pr = goAsync()
         val app = context.applicationContext
@@ -220,14 +220,15 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
         }
         val text = "اقتربت صلاة $ar"
         var tts: android.speech.tts.TextToSpeech? = null
-        val done = Runnable { runCatching { tts?.shutdown() }; runCatching { pr.finish() } }
+        var clip: android.media.MediaPlayer? = null
+        val done = Runnable { runCatching { tts?.shutdown() }; runCatching { clip?.release() }; clip = null; runCatching { pr.finish() } }
         val h = android.os.Handler(android.os.Looper.getMainLooper())
         h.postDelayed(done, 9000)
         tts = android.speech.tts.TextToSpeech(app) { status ->
             val t = tts
-            if (status != android.speech.tts.TextToSpeech.SUCCESS || t == null) { h.removeCallbacks(done); done.run(); return@TextToSpeech }
+            if (status != android.speech.tts.TextToSpeech.SUCCESS || t == null) { clip = playNearClip(app, prayerName, h, done); return@TextToSpeech }
             val r = t.setLanguage(java.util.Locale("ar"))
-            if (r == android.speech.tts.TextToSpeech.LANG_MISSING_DATA || r == android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED) { h.removeCallbacks(done); done.run(); return@TextToSpeech }
+            if (r == android.speech.tts.TextToSpeech.LANG_MISSING_DATA || r == android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED) { clip = playNearClip(app, prayerName, h, done); return@TextToSpeech }
             t.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             t.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                 override fun onStart(id: String?) {}
@@ -235,6 +236,29 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
                 override fun onDone(id: String?) { h.post { h.removeCallbacks(done); done.run() } }
             })
             t.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "near")
+        }
+    }
+
+    /** Bundled fallback for speakNear: plays the pre-recorded "اقتربت صلاة X" clip (res/raw/near_<prayer>.ogg) when the phone has no Arabic TTS voice. Returns the player so the caller can release it, or null when there is nothing to play (then done has already run). */
+    private fun playNearClip(app: Context, prayerName: String, h: android.os.Handler, done: Runnable): android.media.MediaPlayer? {
+        val key = when (prayerName) {
+            "Fajr" -> "fajr"; "Dhuhr" -> "dhuhr"; "Asr" -> "asr"; "Maghrib" -> "maghrib"; "Isha" -> "isha"; else -> null
+        }
+        val resId = if (key == null) 0 else app.resources.getIdentifier("near_$key", "raw", app.packageName)
+        if (resId == 0) { h.removeCallbacks(done); done.run(); return null }
+        return try {
+            android.media.MediaPlayer().apply {
+                setDataSource(app, android.net.Uri.parse("android.resource://" + app.packageName + "/" + resId))
+                setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                isLooping = false
+                setOnCompletionListener { h.post { h.removeCallbacks(done); done.run() } }
+                setOnErrorListener { _, _, _ -> h.post { h.removeCallbacks(done); done.run() }; true }
+                prepare()
+                start()
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("PrayerAlarmReceiver", "near clip failed", e)
+            h.removeCallbacks(done); done.run(); null
         }
     }
 
