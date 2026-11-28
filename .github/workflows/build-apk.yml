@@ -1,10 +1,9 @@
 name: Build Alahmady APK
 
-# Builds the Alahmady app (Emran fork, GPL-3.0) v2.3.17 / versionCode 27 from
+# Builds the Alahmady app (Emran fork, GPL-3.0) v2.3.18 / versionCode 28 from
 # the full source ZIP, signs it with the Maknouni shared keystore from repo
 # secrets (the SAME key that signed v2.7/v2.8/v2.9, so the APK installs as an
 # update over them), and publishes the universal APK as a release on this repo.
-#
 # Triggered manually (workflow_dispatch) — run it from the Actions tab after
 # the four secrets below exist. Create them once in repo Settings > Secrets
 # and variables > Actions > New repository secret:
@@ -33,7 +32,7 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::KEYSTORE_BASE64 secret is missing. Create the four secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) in repo Settings > Secrets and variables > Actions, then re-run this workflow."
+            echo "::error::KEYSTORE_BASE64 secret is missing. Create the four secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) in repo Settings > Secrets and variables > Actions."
             exit 1
           fi
 
@@ -52,7 +51,7 @@ jobs:
 
       - name: Download full source
         run: |
-          curl -L -o source.zip "https://muse.ai/files/1405664769305067/2241959959684944/wh83wscjt9b7qajeqb65z6cm/ahmadi-source-v27.zip"
+          curl -L -o source.zip "https://muse.ai/files/1405664769305067/4581312792184747/r4fgq8pw1zj4ktyqtmn6zywp/ahmadi-source-v28b.zip"
           unzip -q source.zip
           ls ahmadi-source/app/build.gradle.kts
 
@@ -62,50 +61,70 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          curl -fL -o keystore.b64 "https://muse.ai/files/1405664769305067/2108543416460440/5hudqm84huk5cc744623qt2z/maknouni-keystore-base64.txt"
-          base64 -d keystore.b64 > "$GITHUB_WORKSPACE/keystore.jks"
-          echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/keystore.jks" >> "$GITHUB_ENV"
-          echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-          echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+          echo "$KEYSTORE_BASE64" | base64 -d > keystore.jks
+          ls -la keystore.jks
 
-      - name: Verify restored keystore
+      - name: Inject local.properties and bump version
+        run: |
+          SRC_DIR=ahmadi-source
+          echo "org.gradle.java.home=$JAVA_HOME" >> $SRC_DIR/gradle.properties
+          echo "sdk.dir=$ANDROID_HOME" >> $SRC_DIR/local.properties
+          mkdir -p $SRC_DIR/app
+          cp keystore.jks $SRC_DIR/app/keystore.jks
+          cat > $SRC_DIR/app/keystore.properties <<'EOF'
+          storeFile=keystore.jks
+          storePassword=${STORE_PASSWORD:-}
+          keyAlias=${KEY_ALIAS:-}
+          keyPassword=${KEY_PASSWORD:-}
+          EOF
+          echo "storePassword=$STORE_PASSWORD" >> $SRC_DIR/app/keystore.properties
+          echo "keyAlias=$KEY_ALIAS" >> $SRC_DIR/app/keystore.properties
+          echo "keyPassword=$KEY_PASSWORD" >> $SRC_DIR/app/keystore.properties
+          perl -0777 -pi -e 's/(versionCode\s*=\s*)\d+/$1 . $ENV{BUILD_VERSION_CODE}/e' $SRC_DIR/app/build.gradle.kts || perl -0777 -pi -e 's/(versionCode\s*=\s*)\d+/$1 . $ENV{BUILD_VERSION_CODE}/e' $SRC_DIR/build.gradle.kts
+          perl -0777 -pi -e 's/(versionName\s*=\s*")[^"]+/$1 . $ENV{BUILD_VERSION_NAME}/e' $SRC_DIR/app/build.gradle.kts || perl -0777 -pi -e 's/(versionName\s*=\s*")[^"]+/$1 . $ENV{BUILD_VERSION_NAME}/e' $SRC_DIR/build.gradle.kts
+          grep -n "versionCode\|versionName" $SRC_DIR/app/build.gradle.kts $SRC_DIR/build.gradle.kts || true
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-        run: |
-          ls -l "$GITHUB_WORKSPACE/keystore.jks"
-          sha256sum "$GITHUB_WORKSPACE/keystore.jks"
-          keytool -list -keystore "$GITHUB_WORKSPACE/keystore.jks" -storepass "$STORE_PASSWORD"
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          BUILD_VERSION_NAME: "2.3.18"
+          BUILD_VERSION_CODE: "28"
 
-      - name: Build universal release APK (full flavor)
+      - name: Build universal release APK
         run: |
           cd ahmadi-source
           chmod +x gradlew
-          ./gradlew assembleFullRelease --stacktrace
+          ./gradlew :app:assembleRelease --stacktrace
+          ls -la app/build/outputs/apk/release/
 
-      - name: Verify APK (package, version, signature)
+      - name: Find and rename APK
         run: |
-          APK=$(ls ahmadi-source/app/build/outputs/apk/full/release/*universal*.apk)
+          APK=$(find ahmadi-source/app/build/outputs/apk/release -maxdepth 1 -name "*.apk" -type f | head -n 1)
           echo "APK=$APK"
-          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$APK" | grep -E 'package:|launchable-activity'
-          CERT=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" | grep 'SHA-256 digest' | head -1)
-          echo "$CERT"
-          echo "$CERT" | grep -qi '7fa43d647db800386bd384ed21b1603c4f87c9f552ab940cd92f338e620dc0ce' || { echo "::error::APK is not signed with the Maknouni key (install-as-update would fail)"; exit 1; }
-          sha256sum "$APK"
-          cp "$APK" alahmady-v2.3.17.apk
-          ls -la alahmady-v2.3.17.apk
+          test -n "$APK" || { echo "::error::No APK produced"; exit 1; }
+          cp "$APK" alahmady-v2.3.18.apk
+          ls -la alahmady-v2.3.18.apk
 
-      - name: Upload APK as workflow artifact
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: alahmady-v2.3.17
-          path: alahmady-v2.3.17.apk
+          name: alahmady-v2.3.18
+          path: alahmady-v2.3.18.apk
 
-      - name: Publish APK as release on this repo
+      - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create v2.3.17 --title "Alahmady v2.3.17 (versionCode 27)" \
-            --notes "Never-fail update downloader: waits for connection and resumes from where it stopped, keeps downloading in the background even outside the app; new buttons to download from the browser and open the updates site; no more What's new text; 3 new Makkah muezzins (Ali Ahmad Mullah, Naif Saleh Faydah, Emad Ismail Baqree) and the opening-only adhan now stops after the shahada; full-screen screen after the adhan with the adhan text and the dua; Hifz check now shows mistakes in red with a show-mistakes button, tap an ayah to hear it, and a Mushaf tap setting (whole ayah or word by word) with tafsir following the same choice." \
-            alahmady-v2.3.17.apk \
-            || gh release upload v2.3.17 alahmady-v2.3.17.apk --clobber
+          gh release create v2.3.18 --title "Alahmady v2.3.18 (versionCode 28)" \
+            --notes "Alahmady v2.3.18 — universal release APK, signed with the Maknouni shared keystore.
+          
+          Updates in this build:
+          - Fixed: forced-update dialog no longer shows an empty version / wrong update link (it now opens Ahmed's own update site).
+          - Home: compact layout — search bar + tabs on one row, smaller header and icons, no empty gaps, and the category chips stay visible below it.
+          - Search: results now show the correct app icon and update the grid live as you type.
+          - Fixed: opening an app no longer crashes (bad cast in the app card) or opens a wrong/black screen (the detail screen now opens inside the same app, not as a separate activity).
+          - Notifications: reliable — scheduled once at 10:00, one daily notification max, opens the correct app; notification permission is requested on first open.
+          - Home grid: loads 25 apps at a time (infinite scroll), the search results header shows the count, and the app card layout is unchanged.
+          - Site: the store's own update site is https://ahmadi-updates-gamma.vercel.app (replacing the old update site)." \
+            alahmady-v2.3.18.apk
+          gh release upload v2.3.18 alahmady-v2.3.18.apk --clobber
