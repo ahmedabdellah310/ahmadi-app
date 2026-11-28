@@ -486,6 +486,14 @@ fun QuranScreen(
     // never runs.
     var hifzHidden by remember { mutableStateOf(false) }
 
+    // v2.3.18: while recording, the Hifz panel («المربع») hides itself so
+    // the page is full-screen. It is visible on entry and whenever recording
+    // is off; a tap on the page while recording shows it for 2 seconds.
+    var hifzPanelVisible by remember { mutableStateOf(true) }
+    // Bumped on every page tap that shows the panel, so the 2-second
+    // auto-hide timer restarts instead of racing the previous one.
+    var hifzPanelTick by remember { mutableStateOf(0) }
+
     LaunchedEffect(hifzMode, hifzWordTotal) {
         if (hifzWordTotal == 0) return@LaunchedEffect
         if (hifzMode) {
@@ -519,6 +527,27 @@ fun QuranScreen(
     // effect that used to live here (hifzHidden = true + sweep to 0 when the
     // model was loaded) was removed: Ahmed recites while reading from the
     // visible page, and the app listens and checks in the background.
+
+    // v2.3.18: hide the panel the moment recording starts, and bring it
+    // back the moment recording stops — never as a result of starting.
+    LaunchedEffect(hifzMode, hifz.recording) {
+        if (hifzMode && hifz.recording) hifzPanelVisible = false
+        else if (hifzMode) hifzPanelVisible = true
+    }
+
+    // v2.3.18: while recording, the panel auto-hides 2 seconds after each
+    // page tap that showed it. The effect restarts on every tick, so each
+    // tap gets a fresh 2 seconds; it never runs when recording is off.
+    LaunchedEffect(hifzMode, hifz.recording, hifzPanelVisible, hifzPanelTick) {
+        if (hifzMode && hifz.recording && hifzPanelVisible) {
+            delay(2000)
+            hifzPanelVisible = false
+        }
+    }
+
+    // Show the panel (and restart its 2-second timer) on a page tap while
+    // recording. Shared by the page-tap handler and the ayah tap below.
+    val showHifzPanel: () -> Unit = { hifzPanelVisible = true; hifzPanelTick++ }
 
     // What the page shows right now: the whole page, always. The recited
     // set is still tracked for the progress counter and the mistakes UI,
@@ -768,6 +797,10 @@ fun QuranScreen(
                     }
                 }
                 val onAyahTap: (Int, Int) -> Boolean = { s, a ->
+                    // v2.3.18: a tap on a word while recording also shows the
+                    // Hifz panel for 2 seconds (the tap's own action below
+                    // is untouched — this only adds the panel).
+                    if (hifzMode && hifz.recording) showHifzPanel()
                     val allowed = when {
                         !hifzMode && !sweeping -> true
                         sweeping -> false
@@ -927,7 +960,13 @@ fun QuranScreen(
                                 .pointerInput(Unit) {
                                     detectTapGestures(
                                         // A tap on the page only closes an open panel; it never hides the bars.
-                                        onTap = { openPanel = null; if (sideways) chromeOn = !chromeOn }
+                                        // v2.3.18: while recording in Hifz, it also shows the
+                                        // control panel for 2 seconds (it hides itself again).
+                                        onTap = {
+                                            openPanel = null
+                                            if (sideways) chromeOn = !chromeOn
+                                            if (hifzMode && hifz.recording) showHifzPanel()
+                                        }
                                     )
                                 }
                         ) {
@@ -1458,7 +1497,10 @@ fun QuranScreen(
 
                     // THE PANEL: Listen or Display from the bottom bar, or the Hifz controls while Hifz is on.
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = openPanel != null || hifzMode,
+                        // v2.3.18: while recording, the Hifz panel is only
+                        // there when the reader asked for it (a page tap,
+                        // for 2 seconds); otherwise the page is full-screen.
+                        visible = openPanel != null || (hifzMode && hifzPanelVisible),
                         enter = slideInVertically(initialOffsetY = { it / 3 }) + fadeIn(),
                         exit = slideOutVertically(targetOffsetY = { it / 3 }) + fadeOut(),
                         modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = ReaderBarHeight)

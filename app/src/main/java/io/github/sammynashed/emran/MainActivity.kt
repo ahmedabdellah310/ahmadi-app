@@ -254,7 +254,10 @@ class MainActivity : ComponentActivity() {
                                         .fillMaxSize()
                                         .padding(paddingValues)
                                 ) {
-                             if (isLandscape && dockVisible) {
+                            // v2.3.18: the Qur'an player is full screen — the
+                            // side dock (the same three tabs) stays hidden
+                            // while the player is open, in landscape too.
+                            if (isLandscape && dockVisible && currentRoute != "quran_player") {
                                 LandscapeSideDock(
                                     currentRoute = activeTabRoute,
                                     onNavigateHome = {
@@ -684,7 +687,12 @@ class MainActivity : ComponentActivity() {
                                     )
                                     
                                     // The garden pages are full screen: the dock leaves at once instead of fading over them.
-                                    if (dockAlpha > 0f && currentRoute?.startsWith("khatmah_") != true) {
+                                    // v2.3.18: same for the Qur'an player — the dock is
+                                    // hidden by route, not by the dockVisible flag:
+                                    // the reader restores the flag on dispose after
+                                    // the player already hid it, so the flag alone
+                                    // left the tabs showing on the player.
+                                    if (dockAlpha > 0f && currentRoute?.startsWith("khatmah_") != true && currentRoute != "quran_player") {
                                         val ar = currentLanguage == "ar"
                                         GlassDock(
                                             tabs = listOf(
