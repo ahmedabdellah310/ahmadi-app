@@ -473,39 +473,71 @@ fun QuranScreen(
 
     // How much of the surah the transition is currently showing, 0..1.
     //
-    // Entering Hifz the page holds itself visible for a beat and then empties
-    // from the end backwards, so the last thing to go is the first word - the
-    // one the reciter is about to say. Returning to Tilawah it fills forwards
-    // from the opening, the way it is read. Both run over the same value; only
+    // The page stays fully visible while the reciter reads it to memorise
+    // it. Only when recording actually starts does it empty from the end
+    // backwards, so the last thing to go is the first word - the one the
+    // reciter is about to say. Returning to Tilawah it fills forwards from
+    // the opening, the way it is read. Both run over the same value; only
     // the direction it is read in differs.
     val sweep = remember { androidx.compose.animation.core.Animatable(1f) }
     var sweeping by remember { mutableStateOf(false) }
+    // True once the words have been hidden for a run. It stays true when
+    // recording stops, so stopping mid-page never flashes the words back;
+    // "Reveal all" is the way to see them again.
+    var hifzHidden by remember { mutableStateOf(false) }
 
     LaunchedEffect(hifzMode, hifzWordTotal) {
         if (hifzWordTotal == 0) return@LaunchedEffect
         if (hifzMode) {
             // Every entry into Hifz is a clean page: words revealed in an earlier
-            // run (or by "Reveal all") must not carry over.
+            // run (or by "Reveal all") must not carry over. The page stays
+            // fully visible until recording starts - there is no timed auto-hide.
             hifz.restart()
-            sweeping = true
+            hifzHidden = false
+            sweeping = false
             sweep.snapTo(1f)
-            // A beat to read the page before it goes.
-            kotlinx.coroutines.delay(HIFZ_INTRO_HOLD_MS)
-            sweep.animateTo(0f, androidx.compose.animation.core.tween(HIFZ_SWEEP_MS))
-            sweeping = false
         } else {
-            sweeping = true
-            sweep.snapTo(0f)
-            sweep.animateTo(1f, androidx.compose.animation.core.tween(HIFZ_SWEEP_MS))
-            sweeping = false
+            // Leaving Hifz: fill the page back in - but only if the words were
+            // actually hidden. When the reciter never started, the page is
+            // already fully visible and a fill-in would flash it away and
+            // back for nothing.
+            if (hifzHidden) {
+                sweeping = true
+                sweep.snapTo(0f)
+                sweep.animateTo(1f, androidx.compose.animation.core.tween(HIFZ_SWEEP_MS))
+                sweeping = false
+            } else {
+                sweep.snapTo(1f)
+                sweeping = false
+            }
+            hifzHidden = false
         }
     }
 
-    // What the page shows right now: whatever has been recited, plus whatever
-    // the sweep is still holding visible.
-    val hifzShown = remember(hifz.revealed, hifz.unsure, sweep.value, sweeping, hifzWordKeys) {
+    // Hide the page the moment recording really starts: the model is loaded
+    // and the microphone is live. Keyed on the session state, never on a tap,
+    // so no tap or recomposition can flash or re-hide the words. If the model
+    // fails to load, recording drops back to false and the page stays visible.
+    LaunchedEffect(hifzMode, hifz.recording, hifz.preparing) {
+        if (hifzMode && hifz.recording && !hifz.preparing && !hifzHidden) {
+            hifzHidden = true
+            sweeping = true
+            try {
+                sweep.animateTo(0f, androidx.compose.animation.core.tween(HIFZ_SWEEP_MS))
+            } finally {
+                sweeping = false
+            }
+        }
+    }
+
+    // What the page shows right now: the whole page until the words are
+    // hidden, then whatever has been recited, plus whatever the sweep is
+    // still holding visible.
+    val hifzShown = remember(hifz.revealed, hifz.unsure, sweep.value, sweeping, hifzWordKeys, hifzHidden) {
         val recited = hifz.revealed + hifz.unsure
-        if (!sweeping) {
+        if (!hifzHidden) {
+            hifzWordKeys.toSet()
+        } else if (!sweeping) {
             recited
         } else {
             // Always the first n words. Direction lives in the animation, not
@@ -2091,11 +2123,8 @@ private fun TajweedLegendDialog(
  */
 private const val FADE_STEP = 0.08f
 
-/** Long enough to take the page in before it empties. */
 /** Auto-scroll speeds 1..10, in pixels per second. */
 private val AUTO_SCROLL_PX_PER_SEC = floatArrayOf(25f, 45f, 75f, 120f, 190f, 300f, 450f, 650f, 900f, 1300f)
-
-private const val HIFZ_INTRO_HOLD_MS = 1_000L
 
 /** The sweep itself: brisk, so it reads as a transition and not a wait. */
 private const val HIFZ_SWEEP_MS = 900
