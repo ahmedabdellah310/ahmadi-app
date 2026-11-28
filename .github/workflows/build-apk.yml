@@ -1,6 +1,6 @@
 name: Build Alahmady APK
 
-# Builds the Alahmady app (Emran fork, GPL-3.0) v2.3.18 / versionCode 28 from
+# Builds the Alahmady app (Emran fork, GPL-3.0) v2.3.19 / versionCode 29 from
 # the full source ZIP, signs it with the Maknouni shared keystore from repo
 # secrets (the SAME key that signed v2.7/v2.8/v2.9, so the APK installs as an
 # update over them), and publishes the universal APK as a release on this repo.
@@ -51,7 +51,7 @@ jobs:
 
       - name: Download full source
         run: |
-          curl -L -o source.zip "https://muse.ai/files/1405664769305067/4581312792184747/r4fgq8pw1zj4ktyqtmn6zywp/ahmadi-source-v28b.zip"
+          curl -L -o source.zip "https://muse.ai/files/1405664769305067/3661503627359370/hmrwkjfzydpvy84uiwhtc4xq/ahmadi-source-v29.zip"
           unzip -q source.zip
           ls ahmadi-source/app/build.gradle.kts
 
@@ -99,8 +99,8 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          BUILD_VERSION_NAME: "2.3.18"
-          BUILD_VERSION_CODE: "28"
+          BUILD_VERSION_NAME: "2.3.19"
+          BUILD_VERSION_CODE: "29"
 
       - name: Build universal release APK
         run: |
@@ -121,20 +121,20 @@ jobs:
           APK=$(ls ahmadi-source/app/build/outputs/apk/full/release/*universal*.apk)
           echo "APK=$APK"
           test -n "$APK" || { echo "::error::No APK produced"; exit 1; }
-          cp "$APK" alahmady-v2.3.18.apk
-          ls -la alahmady-v2.3.18.apk
+          cp "$APK" alahmady-v2.3.19.apk
+          ls -la alahmady-v2.3.19.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: alahmady-v2.3.18
-          path: alahmady-v2.3.18.apk
+          name: alahmady-v2.3.19
+          path: alahmady-v2.3.19.apk
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create v2.3.18 --title "Alahmady v2.3.18 (versionCode 28)" \
-            --notes "Alahmady v2.3.18 — Hifz panel auto-hides while recording (tap the page to show it for 2 seconds); the Quran player is now full-screen (the Home/Quran/Settings tabs stay hidden while the player is open); Hifz words stay visible while reciting; spoken pre-adhan notice says the next prayer aloud." \
-            alahmady-v2.3.18.apk
-          gh release upload v2.3.18 alahmady-v2.3.18.apk --clobber
+          gh release create v2.3.19 --title "Alahmady v2.3.19 (versionCode 29)" \
+            --notes "Alahmady v2.3.19 — Hifz panel auto-hides while recording (tap the page to show it for 2 seconds); the Quran player is now full-screen (the Home/Quran/Settings tabs stay hidden while the player is open); Hifz words stay visible while reciting; spoken pre-adhan notice says the next prayer aloud." \
+            alahmady-v2.3.19.apk
+          gh release upload v2.3.19 alahmady-v2.3.19.apk --clobber
