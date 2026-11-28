@@ -94,12 +94,12 @@ jobs:
         run: |
           cd ahmadi-source
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --stacktrace
-          ls -la app/build/outputs/apk/release/
+          ./gradlew assembleFullRelease --stacktrace
+          ls -la app/build/outputs/apk/full/release/
 
       - name: Find and rename APK
         run: |
-          APK=$(find ahmadi-source/app/build/outputs/apk/release -maxdepth 1 -name "*.apk" -type f | head -n 1)
+          APK=$(ls ahmadi-source/app/build/outputs/apk/full/release/*universal*.apk)
           echo "APK=$APK"
           test -n "$APK" || { echo "::error::No APK produced"; exit 1; }
           cp "$APK" alahmady-v2.3.18.apk
