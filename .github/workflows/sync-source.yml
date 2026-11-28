@@ -6,24 +6,20 @@ name: Sync Alahmady source to repo
 # Triggered manually with the ZIP URL. The runner downloads the ZIP, extracts
 # it OUTSIDE the repo (so rsync --delete can never touch its own source),
 # rsyncs it over the repo root (keeping .github/), commits and pushes.
-
 on:
   workflow_dispatch:
     inputs:
       zip_url:
         description: "URL of the ahmadi-source-vNN.zip to sync"
         required: true
-
 permissions:
   contents: write
-
 jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
-
       - name: Download and extract source ZIP
         run: |
           mkdir -p /tmp/src
@@ -31,7 +27,6 @@ jobs:
           cd /tmp/src && unzip -q source.zip
           ls /tmp/src/ahmadi-source/app/build.gradle.kts
           ls /tmp/src/ahmadi-source/LICENSE
-
       - name: Sync into repo root and push
         run: |
           git config user.name "ahmadi-sync"
@@ -43,5 +38,5 @@ jobs:
             /tmp/src/ahmadi-source/ ./
           git add -A
           git status --short | head -30
-          git commit -m "Sync full Alahmady source v2.3.19 (complete tree incl. binaries + LICENSE)" || echo "nothing to commit"
+          git commit -m "Sync full Alahmady source v2.3.20 (complete tree incl. binaries + LICENSE)" || echo "nothing to commit"
           git push
