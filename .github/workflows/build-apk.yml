@@ -1,6 +1,6 @@
 name: Build Alahmady APK
 
-# Builds the Alahmady app (Emran fork, GPL-3.0) v2.3.15 / versionCode 25 from
+# Builds the Alahmady app (Emran fork, GPL-3.0) v2.3.16 / versionCode 26 from
 # the full source ZIP, signs it with the Maknouni shared keystore from repo
 # secrets (the SAME key that signed v2.7/v2.8/v2.9, so the APK installs as an
 # update over them), and publishes the universal APK as a release on this repo.
@@ -33,7 +33,7 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::KEYSTORE_BASE64 secret is missing. Create the four secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) in repo Settings > Secrets and variables > Actions, then re-run this workflow."
+            echo "::error::KEYSTORE_BASE64 secret is missing. Create the four secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) in repo Settings > Secrets and variables > Actions."
             exit 1
           fi
 
@@ -52,7 +52,7 @@ jobs:
 
       - name: Download full source
         run: |
-          curl -L -o source.zip "https://muse.ai/files/1405664769305067/2104243874298135/pvk1hk86ezeu3j01k1wv87f0/ahmadi-source-v25.zip"
+          curl -L -o source.zip "https://muse.ai/files/1405664769305067/3750316151789849/vunti8jk5d73z8ffc8a0a0fk/ahmadi-source-v26.zip"
           unzip -q source.zip
           ls ahmadi-source/app/build.gradle.kts
 
@@ -87,25 +87,25 @@ jobs:
         run: |
           APK=$(ls ahmadi-source/app/build/outputs/apk/full/release/*universal*.apk)
           echo "APK=$APK"
-          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$APK" | grep -E 'package:|launchable-activity'
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$APK" | grep -E 'package:|launchable-activity' | head -1
           CERT=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" | grep 'SHA-256 digest' | head -1)
           echo "$CERT"
           echo "$CERT" | grep -qi '7fa43d647db800386bd384ed21b1603c4f87c9f552ab940cd92f338e620dc0ce' || { echo "::error::APK is not signed with the Maknouni key (install-as-update would fail)"; exit 1; }
           sha256sum "$APK"
-          cp "$APK" alahmady-v2.3.15.apk
-          ls -la alahmady-v2.3.15.apk
+          cp "$APK" alahmady-v2.3.16.apk
+          ls -la alahmady-v2.3.16.apk
 
       - name: Upload APK as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: alahmady-v2.3.15
-          path: alahmady-v2.3.15.apk
+          name: alahmady-v2.3.16
+          path: alahmady-v2.3.16.apk
 
       - name: Publish APK as release on this repo
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create v2.3.15 --title "Alahmady v2.3.15 (versionCode 25)" \
+          gh release create v2.3.16 --title "Alahmady v2.3.16 (versionCode 26)" \
             --notes "Never-fail update downloader: waits for connection and resumes from where it stopped, keeps downloading in the background even outside the app; new buttons to download from the browser and open the updates site; no more What's new text; 3 new Makkah muezzins (Ali Ahmad Mullah, Naif Saleh Faydah, Emad Ismail Baqree) and the opening-only adhan now stops after the shahada; full-screen screen after the adhan with the adhan text and the dua; Hifz check now shows mistakes in red with a show-mistakes button, tap an ayah to hear it, and a Mushaf tap setting (whole ayah or word by word) with tafsir following the same choice." \
-            alahmady-v2.3.15.apk \
-          || gh release upload v2.3.15 alahmady-v2.3.15.apk --clobber
+            alahmady-v2.3.16.apk \
+            || gh release upload v2.3.16 alahmady-v2.3.16.apk --clobber
