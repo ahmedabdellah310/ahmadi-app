@@ -473,17 +473,16 @@ fun QuranScreen(
 
     // How much of the surah the transition is currently showing, 0..1.
     //
-    // The page stays fully visible in Hifz at all times: the reciter reads
-    // from the visible page while the app listens and checks. Nothing ever
-    // hides the words - not on entry, not when recording starts, not after
-    // a mistake is flagged. The sweep machinery is kept only so leaving
-    // Hifz still has a defined state; with nothing ever hidden it never runs.
+    // v2.3.20: the words hide the moment recording actually starts (the
+    // sweep below), and appear again only as they are recited correctly -
+    // that is what Hifz mode is for. v2.3.16 kept them visible because the
+    // old hide ran on entry, before the reciter had even started; the hide
+    // now waits for real recording, so the page is readable until then.
     val sweep = remember { androidx.compose.animation.core.Animatable(1f) }
     var sweeping by remember { mutableStateOf(false) }
-    // Whether the words are hidden for a run. Since v2.3.16 this is always
-    // false: the words are never hidden in Hifz. The variable and the
-    // leaving-Hifz guard below stay in place so the fill-in sweep simply
-    // never runs.
+    // Whether the words are hidden for this run. False on entry and while
+    // the reciter has not started; true from the moment recording starts
+    // until leaving Hifz (or «إظهار الكل», which reveals via the set).
     var hifzHidden by remember { mutableStateOf(false) }
 
     // v2.3.18: while recording, the Hifz panel («المربع») hides itself so
@@ -498,9 +497,8 @@ fun QuranScreen(
         if (hifzWordTotal == 0) return@LaunchedEffect
         if (hifzMode) {
             // Every entry into Hifz is a clean page: words revealed in an earlier
-            // run (or by "Reveal all") must not carry over. The page stays
-            // fully visible at all times in Hifz - there is no timed auto-hide
-            // and no hide when recording starts.
+            // run (or by "Reveal all") must not carry over. The page is fully
+            // visible on entry; the words hide only once recording starts.
             hifz.restart()
             hifzHidden = false
             sweeping = false
@@ -523,10 +521,22 @@ fun QuranScreen(
         }
     }
 
-    // v2.3.16: the words are never hidden in Hifz. The hide-on-recording-start
-    // effect that used to live here (hifzHidden = true + sweep to 0 when the
-    // model was loaded) was removed: Ahmed recites while reading from the
-    // visible page, and the app listens and checks in the background.
+    // v2.3.20: hide the words the moment recording actually starts.
+    // The gate is the model being loaded (preparing == false): tapping
+    // «ابدأ التلاوة» sets recording = true while the engine still loads,
+    // and the page must stay readable until then. If the load fails,
+    // recording drops back to false and the page never hides. Stopping
+    // («إيقاف») leaves the words hidden - «إظهار الكل» brings them back.
+    // This reverses v2.3.16 (words never hid), at Ahmed's order 2026-11-28:
+    // Hifz hides the ayat until they are recited.
+    LaunchedEffect(hifzMode, hifz.recording, hifz.preparing) {
+        if (hifzMode && hifz.recording && !hifz.preparing && !hifzHidden) {
+            hifzHidden = true
+            sweeping = true
+            sweep.animateTo(0f, androidx.compose.animation.core.tween(HIFZ_SWEEP_MS))
+            sweeping = false
+        }
+    }
 
     // v2.3.18: hide the panel the moment recording starts, and bring it
     // back the moment recording stops — never as a result of starting.
@@ -549,9 +559,9 @@ fun QuranScreen(
     // recording. Shared by the page-tap handler and the ayah tap below.
     val showHifzPanel: () -> Unit = { hifzPanelVisible = true; hifzPanelTick++ }
 
-    // What the page shows right now: the whole page, always. The recited
-    // set is still tracked for the progress counter and the mistakes UI,
-    // but it no longer gates visibility.
+    // What the page shows right now. Before recording starts the whole page
+    // is visible; once the words are hidden, only what has been recited
+    // (plus what the sweep is still showing mid-transition) is on the page.
     val hifzShown = remember(hifz.revealed, hifz.unsure, sweep.value, sweeping, hifzWordKeys, hifzHidden) {
         val recited = hifz.revealed + hifz.unsure
         if (!hifzHidden) {
@@ -568,11 +578,17 @@ fun QuranScreen(
         }
     }
 
-    // Where the reciter is: the first word of the current ayah still unspoken.
+    // Where the reciter is: the last word of the current ayah confirmed so
+    // far. The highlight has to sit on a word that is actually showing:
+    // the first unspoken word is hidden in Hifz, so a band on it would
+    // draw over an empty space and the eye would see nothing. The last
+    // confirmed word is on the page, and it steps forward word by word as
+    // the reciter is recognised - the highlight follows the reading in
+    // real time, with no extra delay beyond the reveal itself.
     val hifzCurrent = remember(hifz.revealed, hifz.ayahNumber, hifzWordKeys, hifz.recording) {
         if (!hifz.recording) null
-        else hifzWordKeys.firstOrNull {
-            (it shr 12) == hifz.ayahNumber && it !in hifz.revealed
+        else hifzWordKeys.lastOrNull {
+            (it shr 12) == hifz.ayahNumber && it in hifz.revealed
         }
     }
 
@@ -615,6 +631,36 @@ fun QuranScreen(
         )
     }
     val hifzScope = rememberCoroutineScope()
+    // v2.3.20: set when the reciter finishes a surah; the next surah is
+    // then opened and listening restarts there on its own, so recitation
+    // across a surah boundary never stalls on a dead microphone.
+    var hifzAutoNext by remember { mutableStateOf(false) }
+    // v2.3.20: the surah follows the reciter. When the session runs past
+    // the last ayah of this surah while recording, open the next surah at
+    // its first ayah. Never in a juz (a juz ends mid-surah by design), and
+    // never past 114. The entry effect below clears the finished flag when
+    // the new surah's session restarts.
+    LaunchedEffect(hifz.surahFinished) {
+        if (!hifzMode || !hifz.surahFinished) return@LaunchedEffect
+        val current = (uiState as? QuranUiState.SuccessVerses)?.takeIf { it.juz == null }?.chapter
+            ?: return@LaunchedEffect
+        val next = allChapters.firstOrNull { it.id == current.id + 1 } ?: return@LaunchedEffect
+        hifzAutoNext = true
+        viewModel.loadSurah(next, 1)
+    }
+    // v2.3.20: once the next surah's verses have loaded, start listening
+    // in it at once - the reciter never presses «ابدأ التلاوة» again at a
+    // boundary. The `ayah == 0` guard is the proof the entry effect has
+    // already restarted the session for the new surah (the old surah's
+    // session always ends on a later ayah); without it, this effect could
+    // fire on the new verses while the old session was still being reset
+    // and the reset would then stop the microphone it just started.
+    LaunchedEffect(hifzAutoNext, hifzVerses, hifz.ayah) {
+        if (!hifzAutoNext || !hifzMode) return@LaunchedEffect
+        if (hifzVerses.isEmpty() || hifz.recording || hifz.preparing || hifz.ayah != 0) return@LaunchedEffect
+        hifzAutoNext = false
+        hifz.toggle(hifzScope, hifzVerses.map { it.text }, hifzVerses.map { it.id }) { }
+    }
     // Whether the red mistake tint is showing in Hifz mode; reset on every entry.
     var showHifzMistakes by remember { mutableStateOf(false) }
     // Fast first listen: once the Hifz pack is installed and Hifz mode is open,
@@ -1054,6 +1100,21 @@ fun QuranScreen(
                                     if (i >= 0 && i != pagerState.currentPage) pagerState.animateScrollToPage(i)
                                 }
 
+                                // v2.3.20: the page follows the reciter - when the
+                                // ayah being recited is printed on another page,
+                                // turn to it automatically. Every printed page
+                                // ends on a complete ayah, so an ayah never
+                                // straddles two pages and its first-word page
+                                // (the same lookup the player above uses) is
+                                // the right one.
+                                LaunchedEffect(hifz.ayahNumber, hifz.recording) {
+                                    if (!hifzMode || !hifz.recording) return@LaunchedEffect
+                                    val printed = io.github.sammynashed.emran.tajweed.MushafLayout.pageOf(recitationContext, state.chapter.id, hifz.ayahNumber)
+                                    val i = printed?.let { sortedPageKeys.indexOf(it) }?.takeIf { it >= 0 }
+                                        ?: pages.indexOfFirst { pg -> pg.any { it.chapterId == state.chapter.id && it.id == hifz.ayahNumber } }
+                                    if (i >= 0 && i != pagerState.currentPage) pagerState.animateScrollToPage(i)
+                                }
+
                                 // A surah counts as read once its last page has been
                                 // reached, which is the only point where "finished it"
                                 // is actually true. Recorded live rather than on exit,
@@ -1230,6 +1291,15 @@ fun QuranScreen(
                                     val printed = io.github.sammynashed.emran.tajweed.MushafLayout.pageOf(recitationContext, s, a)
                                     val i = printed?.let { sortedPageKeys.indexOf(it) }?.takeIf { it >= 0 }
                                         ?: scrollPages.indexOfFirst { pg -> pg.any { it.chapterId == s && it.id == a } }
+                                    if (i >= 0 && lazyListState.layoutInfo.visibleItemsInfo.none { it.index == i }) lazyListState.animateScrollToItem(i)
+                                }
+
+                                // v2.3.20: the page follows the reciter here too (see the paginated branch above).
+                                LaunchedEffect(hifz.ayahNumber, hifz.recording) {
+                                    if (!hifzMode || !hifz.recording) return@LaunchedEffect
+                                    val printed = io.github.sammynashed.emran.tajweed.MushafLayout.pageOf(recitationContext, state.chapter.id, hifz.ayahNumber)
+                                    val i = printed?.let { sortedPageKeys.indexOf(it) }?.takeIf { it >= 0 }
+                                        ?: scrollPages.indexOfFirst { pg -> pg.any { it.chapterId == state.chapter.id && it.id == hifz.ayahNumber } }
                                     if (i >= 0 && lazyListState.layoutInfo.visibleItemsInfo.none { it.index == i }) lazyListState.animateScrollToItem(i)
                                 }
                                 LaunchedEffect(lazyListState.firstVisibleItemIndex, focusIndexScroll) {
@@ -2150,13 +2220,14 @@ private fun TajweedLegendDialog(
 /**
  * How fast a revealed word comes into focus, as alpha removed per frame.
  *
- * About a fifth of a second at 60fps: long enough to read as a transition, short
- * enough that a fast reciter is never waiting for the page to catch up.
+ * v2.3.20: 0.08f -> 0.12f. About an eighth of a second at 60fps instead
+ * of a fifth: long enough to read as a transition, short enough that a
+ * fast reciter is never waiting for the page to catch up.
  */
-private const val FADE_STEP = 0.08f
+private const val FADE_STEP = 0.12f
 
 /** Auto-scroll speeds 1..10, in pixels per second. */
 private val AUTO_SCROLL_PX_PER_SEC = floatArrayOf(25f, 45f, 75f, 120f, 190f, 300f, 450f, 650f, 900f, 1300f)
 
-/** The sweep itself: brisk, so it reads as a transition and not a wait. */
-private const val HIFZ_SWEEP_MS = 900
+/** The sweep itself: brisk, so it reads as a transition and not a wait. v2.3.20: 900 -> 600 ms, so the words hide promptly when recording starts. */
+private const val HIFZ_SWEEP_MS = 600

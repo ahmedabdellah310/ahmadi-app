@@ -66,6 +66,15 @@ class HifzSession(
     var recording by mutableStateOf(false)
         private set
 
+    /**
+     * True once the reciter has finished the surah's last ayah while
+     * recording. v2.3.20: the screen watches this and opens the next
+     * surah, so recitation across a surah boundary keeps listening
+     * instead of leaving the microphone dead at the end of a surah.
+     */
+    var surahFinished by mutableStateOf(false)
+        private set
+
     var preparing by mutableStateOf(false)
         private set
 
@@ -95,6 +104,7 @@ class HifzSession(
         ayah = 0
         attempts = 0
         problem = null
+        surahFinished = false
     }
 
     /**
@@ -144,6 +154,7 @@ class HifzSession(
         if (t.targets.isEmpty()) return false
 
         discard = false
+        surahFinished = false
         targetMap = t.targetToArabic
         ayahNumber = numbers.getOrElse(ayah) { ayah + 1 }
         steady = emptySet()
@@ -342,12 +353,19 @@ class HifzSession(
         if (next > verses.lastIndex) {
             if (recorder.isRecording) recorder.stop()
             recording = false
+            // The surah is recited through. The screen follows the
+            // reciter into the next surah (see QuranScreen); the flag is
+            // cleared by [reset] when that surah's session starts.
+            surahFinished = true
             return
         }
         val t = targetsFor(verses, next)
         if (t.targets.isEmpty()) {
             if (recorder.isRecording) recorder.stop()
             recording = false
+            // Not the end of the surah - the next ayah simply has nothing
+            // to align against. The flag stays false, so a data problem
+            // stops here instead of skipping into the next surah.
             return
         }
         targetMap = t.targetToArabic

@@ -369,8 +369,17 @@ class RecitationRecorder(private val assessor: RecitationAssessor) {
          */
         private const val SILENCE_RMS = 0.010f
 
-        /** A pause this long, after real speech, ends the ayah. */
-        private const val PAUSE_MS = 1_300L
+        /**
+         * A pause this long, after real speech, ends the ayah.
+         *
+         * v2.3.20: 1_300 ms -> 900 ms. The pause only settles an ayah the
+         * engine has already reached all but one word of (or, after a long
+         * silence, half of), so a reciter stopping to remember mid-ayah
+         * still cannot lose the ayah - that guard is unchanged. What the
+         * shorter pause buys is the ayah turning over ~0.4 s sooner once
+         * its last word is actually said.
+         */
+        private const val PAUSE_MS = 900L
 
         /** Silence this long settles an ayah that is only half reached. */
         private const val LONG_PAUSE_MS = 6_000L
