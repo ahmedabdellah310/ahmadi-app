@@ -473,17 +473,17 @@ fun QuranScreen(
 
     // How much of the surah the transition is currently showing, 0..1.
     //
-    // The page stays fully visible while the reciter reads it to memorise
-    // it. Only when recording actually starts does it empty from the end
-    // backwards, so the last thing to go is the first word - the one the
-    // reciter is about to say. Returning to Tilawah it fills forwards from
-    // the opening, the way it is read. Both run over the same value; only
-    // the direction it is read in differs.
+    // The page stays fully visible in Hifz at all times: the reciter reads
+    // from the visible page while the app listens and checks. Nothing ever
+    // hides the words - not on entry, not when recording starts, not after
+    // a mistake is flagged. The sweep machinery is kept only so leaving
+    // Hifz still has a defined state; with nothing ever hidden it never runs.
     val sweep = remember { androidx.compose.animation.core.Animatable(1f) }
     var sweeping by remember { mutableStateOf(false) }
-    // True once the words have been hidden for a run. It stays true when
-    // recording stops, so stopping mid-page never flashes the words back;
-    // "Reveal all" is the way to see them again.
+    // Whether the words are hidden for a run. Since v2.3.16 this is always
+    // false: the words are never hidden in Hifz. The variable and the
+    // leaving-Hifz guard below stay in place so the fill-in sweep simply
+    // never runs.
     var hifzHidden by remember { mutableStateOf(false) }
 
     LaunchedEffect(hifzMode, hifzWordTotal) {
@@ -491,7 +491,8 @@ fun QuranScreen(
         if (hifzMode) {
             // Every entry into Hifz is a clean page: words revealed in an earlier
             // run (or by "Reveal all") must not carry over. The page stays
-            // fully visible until recording starts - there is no timed auto-hide.
+            // fully visible at all times in Hifz - there is no timed auto-hide
+            // and no hide when recording starts.
             hifz.restart()
             hifzHidden = false
             sweeping = false
@@ -514,25 +515,14 @@ fun QuranScreen(
         }
     }
 
-    // Hide the page the moment recording really starts: the model is loaded
-    // and the microphone is live. Keyed on the session state, never on a tap,
-    // so no tap or recomposition can flash or re-hide the words. If the model
-    // fails to load, recording drops back to false and the page stays visible.
-    LaunchedEffect(hifzMode, hifz.recording, hifz.preparing) {
-        if (hifzMode && hifz.recording && !hifz.preparing && !hifzHidden) {
-            hifzHidden = true
-            sweeping = true
-            try {
-                sweep.animateTo(0f, androidx.compose.animation.core.tween(HIFZ_SWEEP_MS))
-            } finally {
-                sweeping = false
-            }
-        }
-    }
+    // v2.3.16: the words are never hidden in Hifz. The hide-on-recording-start
+    // effect that used to live here (hifzHidden = true + sweep to 0 when the
+    // model was loaded) was removed: Ahmed recites while reading from the
+    // visible page, and the app listens and checks in the background.
 
-    // What the page shows right now: the whole page until the words are
-    // hidden, then whatever has been recited, plus whatever the sweep is
-    // still holding visible.
+    // What the page shows right now: the whole page, always. The recited
+    // set is still tracked for the progress counter and the mistakes UI,
+    // but it no longer gates visibility.
     val hifzShown = remember(hifz.revealed, hifz.unsure, sweep.value, sweeping, hifzWordKeys, hifzHidden) {
         val recited = hifz.revealed + hifz.unsure
         if (!hifzHidden) {
