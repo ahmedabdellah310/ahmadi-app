@@ -18,8 +18,8 @@ android {
     applicationId = "my.ahmed.quran2.ratel"
     minSdk = 24
     targetSdk = 36
-    versionCode = 28
-    versionName = "2.3.18"
+    versionCode = 29
+    versionName = "2.3.19"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

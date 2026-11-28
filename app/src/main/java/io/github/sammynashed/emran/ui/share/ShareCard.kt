@@ -8,8 +8,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -20,6 +22,7 @@ import android.text.TextPaint
 import android.text.TextUtils
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.graphics.drawable.toBitmap
 import io.github.sammynashed.emran.R
 import java.io.File
 
@@ -106,7 +109,7 @@ object ShareCard {
         val ui = if (arabicUi) readex else outfit
 
         drawBackground(c)
-        drawHeader(c, ui, arabicUi)
+        drawHeader(c, ui, arabicUi, loadLauncherIcon(context))
 
         // The glass panel that holds the words, as on the app's cards.
         val panel = RectF(64f, 346f, W - 64f, H - 110f)
@@ -161,8 +164,28 @@ object ShareCard {
         })
     }
 
-    /** The launcher icon itself, [s] pixels wide, centred on ([cx], [cy]). */
-    internal fun drawLauncherIcon(c: Canvas, cx: Float, cy: Float, s: Float) {
+    /** The real launcher icon, read from the installed app at runtime — it follows the
+     * launcher icon automatically whenever it changes. Null when it cannot be read. */
+    internal fun loadLauncherIcon(context: Context): Bitmap? =
+        runCatching {
+            context.packageManager.getApplicationIcon(context.packageName).toBitmap(256, 256)
+        }.getOrNull()
+
+    /** The launcher icon itself, [s] pixels wide, centred on ([cx], [cy]).
+     * Draws the real app icon when [icon] is given; otherwise falls back to the
+     * hand-drawn five pillars, so the card never breaks. */
+    internal fun drawLauncherIcon(c: Canvas, cx: Float, cy: Float, s: Float, icon: Bitmap? = null) {
+        if (icon != null) {
+            // The real icon, clipped to the same rounded square the card
+            // used before — the launcher shows it rounded, so the card does too.
+            val dst = RectF(cx - s / 2f, cy - s / 2f, cx + s / 2f, cy + s / 2f)
+            val clip = Path().apply { addRoundRect(dst, s * 0.267f, s * 0.267f, Path.Direction.CW) }
+            c.save()
+            c.clipPath(clip)
+            c.drawBitmap(icon, Rect(0, 0, icon.width, icon.height), dst, Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true })
+            c.restore()
+            return
+        }
         // The launcher icon itself: dark tile, five pillars fading indigo to orange.
         val k = s / 72f                       // the icon's visible 72-unit square -> s px
         val ox = cx - s / 2f
@@ -188,9 +211,9 @@ object ShareCard {
         }
     }
 
-    private fun drawHeader(c: Canvas, ui: Typeface, arabicUi: Boolean) {
+    private fun drawHeader(c: Canvas, ui: Typeface, arabicUi: Boolean, icon: Bitmap?) {
         val cx = W / 2f
-        drawLauncherIcon(c, cx, 150f, 150f)
+        drawLauncherIcon(c, cx, 150f, 150f, icon)
         val name = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE; typeface = ui; textSize = 46f; textAlign = Paint.Align.CENTER
             if (!arabicUi) letterSpacing = 0.28f

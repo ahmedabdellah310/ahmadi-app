@@ -135,8 +135,8 @@ object PaperShare {
     }
 
     /** Emran's own icon and name, top middle of every picture. */
-    private fun Canvas.drawBrand(ui: Typeface, ar: Boolean) {
-        ShareCard.drawLauncherIcon(this, W / 2f, 70f, 92f)
+    private fun Canvas.drawBrand(ui: Typeface, ar: Boolean, icon: Bitmap?) {
+        ShareCard.drawLauncherIcon(this, W / 2f, 70f, 92f, icon)
         val name = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE; typeface = ui; textSize = 28f; textAlign = Paint.Align.CENTER
             setShadowLayer(10f, 0f, 1f, Color.argb(200, 0, 0, 0))
@@ -210,6 +210,7 @@ object PaperShare {
     private fun book(context: Context, book: HadithBook?, lang: String, hadith: Hadith, english: String?): List<File>? {
         val ar = lang == "ar"
         val ui = readex(context)
+        val icon = ShareCard.loadLauncherIcon(context)
         val rtl = english == null
         val parts = if (english != null) HadithParts(emptyList(), "", "", english) else HadithParts.of(hadith.arabic)
         val lineMult = if (rtl) 1.55f else 1.38f
@@ -276,7 +277,7 @@ object PaperShare {
                 }
             }
             c.drawPageNumber(s, spreads, ar, ui)
-            c.drawBrand(ui, ar)
+            c.drawBrand(ui, ar, icon)
             save(context, bmp, s)
         }
     }
@@ -334,6 +335,7 @@ object PaperShare {
         val onLight = sky == "dawn"
         val inkColor = if (onLight) Color.parseColor("#13223F") else Color.WHITE
         val ui = readex(context)
+        val icon = ShareCard.loadLauncherIcon(context)
         // The words sit on a glass card; the title has its own room below the brand.
         val card = RectF(56f, 300f, W - 56f, 840f)
         val area = RectF(card.left + 48f, card.top + 40f, card.right - 48f, card.bottom - 40f)
@@ -378,7 +380,7 @@ object PaperShare {
                 color = if (onLight) Color.argb(200, 255, 255, 255) else Color.argb(70, 255, 255, 255)
             })
             c.drawSlice(page, area)
-            c.drawBrand(ui, ar)
+            c.drawBrand(ui, ar, icon)
             source?.takeIf { it.isNotBlank() }?.let {
                 val s = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.WHITE; typeface = ui; textSize = 24f; textAlign = Paint.Align.CENTER
