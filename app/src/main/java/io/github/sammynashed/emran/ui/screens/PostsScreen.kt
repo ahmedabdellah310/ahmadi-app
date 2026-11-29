@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
@@ -96,6 +97,7 @@ import java.time.format.DateTimeFormatter
  * shown first, then refreshed in the background; pull-to-refresh retries
  * on demand. Loading and error states are plain Arabic.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PostsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
