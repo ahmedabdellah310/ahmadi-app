@@ -49,8 +49,8 @@ class HelpChatRepository(context: Context) {
     /**
      * Consecutive failed send attempts per local row (in memory only). After
      * MAX_SEND_ATTEMPTS the row is marked 'failed' and shown as such instead
-     * of hanging on the clock forever — a voice note whose upload the server
-     * rejects (e.g. Catbox) fails every time, so it must surface, not spin.
+     * of hanging on the clock forever — a voice note whose upload keeps
+     * failing fails every time, so it must surface, not spin.
      */
     private val sendFailures = mutableMapOf<String, Int>()
 

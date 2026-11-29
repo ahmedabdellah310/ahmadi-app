@@ -155,6 +155,26 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
                 .build()
             runCatching { notificationManager.notify(POST_ADHAN_NOTIFICATION_ID, notification) }
         }
+
+        /**
+         * Test entry point for Settings ("جرّب التنبيه الصوتي"): plays the full voice-notice path
+         * for [prayerName] right now — same TTS + same bundled-clip fallback as the real alarm.
+         * Accepts an Arabic name ("العشاء", the default) or an English key ("Isha"). It plays even
+         * when the "التنبيه الصوتي قبل الصلاة" switch is off: a test verifies the sound itself.
+         * One-line call from a Compose button: `PrayerAlarmReceiver.testVoiceNotice(context, "العشاء")`
+         */
+        fun testVoiceNotice(context: Context, prayerName: String = "العشاء") {
+            val app = context.applicationContext
+            val key = VoiceNoticePlayer.prayerKey(prayerName)
+            android.util.Log.d(
+                "PrayerAlarmReceiver",
+                "voice-notice test for $key (switch is ${if (AdhanPolicy.voiceNotice(app)) "on" else "off"})",
+            )
+            if (!VoiceNoticeService.start(app, key)) {
+                // Foreground start refused (background restrictions): play in-process instead.
+                VoiceNoticePlayer.play(app, key)
+            }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -174,7 +194,11 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
             // The pre-adhan timer: only while this prayer's adhan is on and the feature is not switched off meanwhile.
             if (PrayerCountdown.leadMinutes(context) > 0 && isAdhanEnabled(context, prayerName)) {
                 PrayerCountdown.show(context, prayerName, intent.getLongExtra("ADHAN_AT", 0L))
-                if (AdhanPolicy.voiceNotice(context)) speakNear(context, prayerName)
+                // Swiping the timer away re-shows it (its delete intent lands here) but must not
+                // speak again: a swipe is a dismissal, not a new notice.
+                if (intent.action != PrayerCountdown.ACTION_DISMISSED && AdhanPolicy.voiceNotice(context)) {
+                    speakNear(context, prayerName)
+                }
             }
             return
         }
@@ -211,55 +235,32 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    /** Says "اقتربت صلاة X" out loud, then lets the speech engine go. If the phone has no Arabic voice, a bundled recording says it instead (v2.3.17). */
+    /**
+     * Says "اقتربت صلاة X" out loud (v2.3.23): hands the utterance to [VoiceNoticeService], a
+     * foreground service, where [VoiceNoticePlayer] speaks it with TTS and falls back to the
+     * bundled res/raw/near_<prayer>.ogg clip on any failure. The old in-receiver implementation
+     * is gone: it only had goAsync() + a Handler behind it, no foreground service and no wake
+     * lock, so the async TTS bind died on a dozing phone — and its onError path and its ignored
+     * speak() result ended in silence instead of the clip. If Android refuses the foreground
+     * start from the background, the player runs in-process here (still with its own wake lock)
+     * and goAsync() is finished exactly once when the sound ends.
+     */
     private fun speakNear(context: Context, prayerName: String) {
         val pr = goAsync()
         val app = context.applicationContext
-        val ar = when (prayerName) {
-            "Fajr" -> "الفجر"; "Dhuhr" -> "الظهر"; "Asr" -> "العصر"; "Maghrib" -> "المغرب"; "Isha" -> "العشاء"; else -> "الصلاة"
-        }
-        val text = "اقتربت صلاة $ar"
-        var tts: android.speech.tts.TextToSpeech? = null
-        var clip: android.media.MediaPlayer? = null
-        val done = Runnable { runCatching { tts?.shutdown() }; runCatching { clip?.release() }; clip = null; runCatching { pr.finish() } }
-        val h = android.os.Handler(android.os.Looper.getMainLooper())
-        h.postDelayed(done, 9000)
-        tts = android.speech.tts.TextToSpeech(app) { status ->
-            val t = tts
-            if (status != android.speech.tts.TextToSpeech.SUCCESS || t == null) { clip = playNearClip(app, prayerName, h, done); return@TextToSpeech }
-            val r = t.setLanguage(java.util.Locale("ar"))
-            if (r == android.speech.tts.TextToSpeech.LANG_MISSING_DATA || r == android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED) { clip = playNearClip(app, prayerName, h, done); return@TextToSpeech }
-            t.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            t.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
-                override fun onStart(id: String?) {}
-                override fun onError(id: String?) { h.post { h.removeCallbacks(done); done.run() } }
-                override fun onDone(id: String?) { h.post { h.removeCallbacks(done); done.run() } }
-            })
-            t.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "near")
-        }
-    }
-
-    /** Bundled fallback for speakNear: plays the pre-recorded "اقتربت صلاة X" clip (res/raw/near_<prayer>.ogg) when the phone has no Arabic TTS voice. Returns the player so the caller can release it, or null when there is nothing to play (then done has already run). */
-    private fun playNearClip(app: Context, prayerName: String, h: android.os.Handler, done: Runnable): android.media.MediaPlayer? {
-        val key = when (prayerName) {
-            "Fajr" -> "fajr"; "Dhuhr" -> "dhuhr"; "Asr" -> "asr"; "Maghrib" -> "maghrib"; "Isha" -> "isha"; else -> null
-        }
-        val resId = if (key == null) 0 else app.resources.getIdentifier("near_$key", "raw", app.packageName)
-        if (resId == 0) { h.removeCallbacks(done); done.run(); return null }
-        return try {
-            android.media.MediaPlayer().apply {
-                setDataSource(app, android.net.Uri.parse("android.resource://" + app.packageName + "/" + resId))
-                setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                isLooping = false
-                setOnCompletionListener { h.post { h.removeCallbacks(done); done.run() } }
-                setOnErrorListener { _, _, _ -> h.post { h.removeCallbacks(done); done.run() }; true }
-                prepare()
-                start()
+        val key = VoiceNoticePlayer.prayerKey(prayerName)
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        val finishOnce: () -> Unit = {
+            if (finished.compareAndSet(false, true)) {
+                runCatching { pr.finish() }
             }
-        } catch (e: Exception) {
-            android.util.Log.e("PrayerAlarmReceiver", "near clip failed", e)
-            h.removeCallbacks(done); done.run(); null
         }
+        if (VoiceNoticeService.start(app, key)) {
+            // The service owns the playback now; the receiver's work is done.
+            finishOnce()
+            return
+        }
+        VoiceNoticePlayer.play(app, key) { finishOnce() }
     }
 
     private fun showNotification(context: Context, prayerName: String) {

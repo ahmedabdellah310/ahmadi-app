@@ -22,6 +22,8 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Haptic feedback for the tasbeeh counter. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- The spoken pre-adhan notice ("اقتربت صلاة X") holds a partial wake lock while it speaks. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Optional, opt-in from Settings: the floating dhikr card drawn over other apps. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -106,6 +108,12 @@
         <!-- Holds the app in the foreground while a whole adhan (minutes long) plays, so it isn't cut off. -->
         <service
             android:name=".service.AdhanKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+        <!-- Speaks "اقتربت صلاة X" before the adhan: a foreground service + wake lock, so the
+             (asynchronous) TTS engine finishes even when the phone is dozing. -->
+        <service
+            android:name=".service.VoiceNoticeService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
         <!-- Downloads a forced update in the background: it keeps going even if the user leaves the app. -->

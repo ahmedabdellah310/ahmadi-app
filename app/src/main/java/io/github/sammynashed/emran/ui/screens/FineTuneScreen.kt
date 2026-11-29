@@ -15,6 +15,7 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.background
 
 import io.github.sammynashed.emran.service.rememberNotificationHealth
+import io.github.sammynashed.emran.service.PrayerAlarmReceiver
 
 import androidx.compose.foundation.layout.*
 
@@ -31,6 +32,8 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.outlined.NightsStay
 import androidx.compose.material.icons.outlined.ChatBubble
+import androidx.compose.material.icons.outlined.Article
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Lightbulb
@@ -93,6 +96,7 @@ fun FineTuneScreen(
     onOpenStorage: () -> Unit = {},
     onOpenPrayerStatus: () -> Unit = {},
     onOpenHelpChat: () -> Unit = {},
+    onOpenPosts: () -> Unit = {},
 ) {
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
@@ -359,6 +363,19 @@ fun FineTuneScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = sky.inkSoft, modifier = Modifier.size(22.dp))
                             },
+                        )
+                        GlassDivider()
+                        SettingsRow(
+                            icon = Icons.Outlined.Article,
+                            title = if (ar) "المنشورات" else "Posts",
+                            onClick = onOpenPosts,
+                        )
+                        GlassDivider()
+                        SettingsRow(
+                            icon = Icons.Outlined.VolumeUp,
+                            title = if (ar) "جرّب صوت التنبيه" else "Test voice notice",
+                            value = if (ar) "اقتربت صلاة العشاء" else "Near-prayer voice",
+                            onClick = { PrayerAlarmReceiver.testVoiceNotice(context, "العشاء") },
                         )
                     }
 

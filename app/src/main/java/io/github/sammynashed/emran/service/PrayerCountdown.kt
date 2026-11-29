@@ -64,7 +64,13 @@ object PrayerCountdown {
             // Already inside the window (app opened late, or the lead was just raised): show it now, unless it is up.
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val up = runCatching { nm.activeNotifications.any { it.id == notificationId(prayer) } }.getOrDefault(false)
-            if (!up) show(context, prayer, adhanAt)
+            if (!up) {
+                show(context, prayer, adhanAt)
+                // The alarm already passed, so the receiver never fires: speak here, best effort
+                // (a foreground start from the schedule worker may be refused; then it stays silent
+                // this once, exactly as before — the notification still shows).
+                if (AdhanPolicy.voiceNotice(context)) runCatching { VoiceNoticeService.start(context, prayer) }
+            }
             return
         }
         val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()

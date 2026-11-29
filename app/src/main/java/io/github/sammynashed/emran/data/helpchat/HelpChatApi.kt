@@ -14,11 +14,11 @@ import java.net.URLEncoder
  * — the same two endpoints Maknouni's chat uses: Supabase tables for the
  * messages, /api/upload-media for pictures (images go to imgbb, with a
  * server-side key the app never sees). Voice/audio files do NOT go through
- * the server route: Catbox rejects uploads from the Vercel server IPs
- * ("Invalid uploader"), so audio is uploaded DIRECTLY to Catbox from the
- * phone, anonymously (no userhash, no credential in the app) — from the
- * phone's own connection it uploads fine, like a guest upload. Plain
- * HttpURLConnection throughout, like the rest of the app; no new
+ * the server route: they are uploaded DIRECTLY to Cloudinary from the
+ * phone, with the same unsigned preset the website uses for voice
+ * (cloud kjmsgwpf, preset alahmady_voice) — no API secret or signature
+ * lives in the app; the cloud name + preset name are public by design.
+ * Plain HttpURLConnection throughout, like the rest of the app; no new
  * dependencies. Every call throws on transport or HTTP errors so the caller
  * (the outbox loop) can retry on the next cycle.
  */
@@ -34,8 +34,11 @@ object HelpChatApi {
     /** The updates site's upload route: multipart field `fileToUpload` -> {success, url}. */
     const val UPLOAD_MEDIA_URL = "https://ahmadi-updates-gamma.vercel.app/api/upload-media"
 
-    /** Catbox file API — audio is uploaded here directly from the phone. */
-    private const val CATBOX_API_URL = "https://catbox.moe/user/api.php"
+    /** Cloudinary unsigned voice upload — same endpoint + preset as the
+     * website's voice upload (see help-chat.js). The cloud name and the
+     * unsigned preset name are public by design; no secret is used here. */
+    private const val CLOUDINARY_UPLOAD_URL = "https://api.cloudinary.com/v1_1/kjmsgwpf/auto/upload"
+    private const val CLOUDINARY_UPLOAD_PRESET = "alahmady_voice"
 
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
@@ -160,14 +163,13 @@ object HelpChatApi {
      * Uploads a picture or a voice file and returns the public URL, or null
      * when the upload failed (the caller keeps the message queued and
      * retries). Pictures go through the updates site (imgbb). Voice/audio
-     * goes DIRECTLY to Catbox from the phone — Catbox rejects uploads from
-     * the Vercel server IPs, so routing audio through the server could never
-     * work; from the phone it uploads fine. Chunked resume is the server's
-     * job for pictures; the files here are small (pictures are compressed
-     * before this call, voice is Opus/AAC).
+     * goes DIRECTLY to Cloudinary from the phone, unsigned — the same
+     * endpoint + preset the website uses for voice. Chunked resume is the
+     * server's job for pictures; the files here are small (pictures are
+     * compressed before this call, voice is Opus/AAC).
      */
     fun uploadMedia(file: File, fileName: String): String? {
-        return if (isAudio(fileName)) uploadToCatbox(file, fileName)
+        return if (isAudio(fileName)) uploadAudioToCloudinary(file, fileName)
         else uploadViaServer(file, fileName)
     }
 
@@ -176,41 +178,48 @@ object HelpChatApi {
         return lower.endsWith(".m4a") || lower.endsWith(".ogg") ||
             lower.endsWith(".opus") || lower.endsWith(".mp3") ||
             lower.endsWith(".wav") || lower.endsWith(".aac") ||
-            lower.endsWith(".amr")
+            lower.endsWith(".amr") || lower.endsWith(".webm")
     }
 
     /**
-     * Direct anonymous upload to Catbox (no userhash — no credential lives
-     * in the app). Returns the public files.catbox.moe URL, or null when
-     * the upload failed. The response body is the plain-text URL.
+     * Direct unsigned upload to Cloudinary (unsigned preset — no API secret
+     * or signature lives in the app). Multipart fields are exactly the
+     * website's: `file` (the audio file) + `upload_preset`. The `auto`
+     * resource type in the URL lets Cloudinary classify the file itself:
+     * the app's .m4a recordings (AAC in MP4, see HelpChatScreen) land as
+     * audio/video resources, and .webm/.opus like the website's land the
+     * same way. Returns the public `secure_url` from the JSON response —
+     * the same String? shape the old upload returned, so no caller changes
+     * — or null when the upload failed.
      */
-    private fun uploadToCatbox(file: File, fileName: String): String? {
+    private fun uploadAudioToCloudinary(file: File, fileName: String): String? {
         val boundary = "----AlahmadyHelpChat${System.currentTimeMillis()}"
-        val conn = (URL(CATBOX_API_URL).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(CLOUDINARY_UPLOAD_URL).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = 120_000
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-            setRequestProperty("Accept", "text/plain")
+            setRequestProperty("Accept", "application/json")
         }
         conn.outputStream.buffered().use { out ->
             fun line(s: String) = out.write((s + "\r\n").toByteArray(Charsets.UTF_8))
             line("--$boundary")
-            line("Content-Disposition: form-data; name=\"reqtype\"")
-            line("")
-            line("fileupload")
-            line("--$boundary")
-            line("Content-Disposition: form-data; name=\"fileToUpload\"; filename=\"$fileName\"")
+            line("Content-Disposition: form-data; name=\"file\"; filename=\"$fileName\"")
             line("Content-Type: ${guessMime(fileName)}")
             line("")
             FileInputStream(file).use { input -> input.copyTo(out) }
             out.write("\r\n".toByteArray(Charsets.UTF_8))
+            line("--$boundary")
+            line("Content-Disposition: form-data; name=\"upload_preset\"")
+            line("")
+            line(CLOUDINARY_UPLOAD_PRESET)
             line("--$boundary--")
         }
-        val body = readBody(conn).trim()
+        val body = readBody(conn)
         if (conn.responseCode !in 200..299) return null
-        return body.takeIf { it.startsWith("http") }
+        val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        return json.optString("secure_url").takeIf { it.isNotBlank() }
     }
 
     private fun uploadViaServer(file: File, fileName: String): String? {
@@ -246,6 +255,11 @@ object HelpChatApi {
         fileName.endsWith(".webp", ignoreCase = true) -> "image/webp"
         fileName.endsWith(".m4a", ignoreCase = true) -> "audio/mp4"
         fileName.endsWith(".ogg", ignoreCase = true) || fileName.endsWith(".opus", ignoreCase = true) -> "audio/ogg"
+        fileName.endsWith(".mp3", ignoreCase = true) -> "audio/mpeg"
+        fileName.endsWith(".wav", ignoreCase = true) -> "audio/wav"
+        fileName.endsWith(".aac", ignoreCase = true) -> "audio/aac"
+        fileName.endsWith(".amr", ignoreCase = true) -> "audio/amr"
+        fileName.endsWith(".webm", ignoreCase = true) -> "audio/webm"
         else -> "application/octet-stream"
     }
 }
