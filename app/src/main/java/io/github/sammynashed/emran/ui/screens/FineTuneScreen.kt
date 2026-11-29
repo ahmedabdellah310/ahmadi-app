@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.outlined.NightsStay
+import androidx.compose.material.icons.outlined.ChatBubble
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Lightbulb
@@ -91,6 +92,7 @@ fun FineTuneScreen(
     onOpenFloatingDhikr: () -> Unit = {},
     onOpenStorage: () -> Unit = {},
     onOpenPrayerStatus: () -> Unit = {},
+    onOpenHelpChat: () -> Unit = {},
 ) {
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
@@ -333,6 +335,30 @@ fun FineTuneScreen(
                                 runCatching {
                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://ahmadi-web.vercel.app")))
                                 }
+                            },
+                        )
+                        GlassDivider()
+                        SettingsRow(
+                            icon = Icons.Outlined.ChatBubble,
+                            title = if (ar) "مساعد الأحمدي AI" else "Alahmady AI Assistant",
+                            value = if (ar) "اسأل عن أي حاجة — يرد عليك فورًا" else "Ask anything — replies instantly",
+                            onClick = onOpenHelpChat,
+                            trailing = {
+                                Box(
+                                    Modifier.background(
+                                        Color(0xFFC9A227),
+                                        RoundedCornerShape(9.dp),
+                                    ).padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        if (ar) "جديد" else "New",
+                                        color = Color(0xFF14171C),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = sky.inkSoft, modifier = Modifier.size(22.dp))
                             },
                         )
                     }

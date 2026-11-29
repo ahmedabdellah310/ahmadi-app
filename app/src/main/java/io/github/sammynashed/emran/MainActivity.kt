@@ -382,7 +382,8 @@ class MainActivity : ComponentActivity() {
                                                     onOpenReliableAlerts = { navController.navigate("reliable_alerts") { launchSingleTop = true } },
                                                     onOpenFloatingDhikr = { navController.navigate("floating_dhikr") { launchSingleTop = true } },
                                                     onOpenStorage = { navController.navigate("storage") { launchSingleTop = true } },
-                                                    onOpenPrayerStatus = { navController.navigate("prayer_status") { launchSingleTop = true } }
+                                                    onOpenPrayerStatus = { navController.navigate("prayer_status") { launchSingleTop = true } },
+                                                    onOpenHelpChat = { navController.navigate("help_chat") { launchSingleTop = true } }
                                                 )
                                             }
                                         }
@@ -676,6 +677,12 @@ class MainActivity : ComponentActivity() {
                                          )
                                     }
 
+                                    composable("help_chat") {
+                                        io.github.sammynashed.emran.ui.screens.HelpChatScreen(
+                                            onBack = { navController.popBackStack() },
+                                        )
+                                    }
+
                                 }
 
                                 if (!isLandscape) {
@@ -692,7 +699,7 @@ class MainActivity : ComponentActivity() {
                                     // the reader restores the flag on dispose after
                                     // the player already hid it, so the flag alone
                                     // left the tabs showing on the player.
-                                    if (dockAlpha > 0f && currentRoute?.startsWith("khatmah_") != true && currentRoute != "quran_player") {
+                                    if (dockAlpha > 0f && currentRoute?.startsWith("khatmah_") != true && currentRoute != "quran_player" && currentRoute != "help_chat") {
                                         val ar = currentLanguage == "ar"
                                         GlassDock(
                                             tabs = listOf(
