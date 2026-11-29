@@ -51,7 +51,7 @@ jobs:
 
       - name: Download full source
         run: |
-          curl -L -o source.zip "https://muse.ai/files/1405664769305067/982900264570728/p0ps6l372h33kqs8tm7rw88e/ahmadi-source-v31.zip"
+          curl -L -o source.zip "https://muse.ai/files/1405664769305067/1826928298635457/dmn9s32q10x463x31yo2qsrd/ahmadi-source-v31-fix1.zip"
           unzip -q source.zip
           ls ahmadi-source/app/build.gradle.kts
 
