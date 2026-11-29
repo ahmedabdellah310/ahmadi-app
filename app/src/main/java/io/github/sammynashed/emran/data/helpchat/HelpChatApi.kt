@@ -10,11 +10,15 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * Supabase REST for the help chat (project nusus) plus the media upload route
- * on the updates site — the same two endpoints Maknouni's chat uses:
- * Supabase tables for the messages, /api/upload-media for pictures and voice
- * (images go to imgbb, audio to Catbox, with a server-side key the app never
- * sees). Plain HttpURLConnection throughout, like the rest of the app; no new
+ * Supabase REST for the help chat (project nusus) plus the media upload routes
+ * — the same two endpoints Maknouni's chat uses: Supabase tables for the
+ * messages, /api/upload-media for pictures (images go to imgbb, with a
+ * server-side key the app never sees). Voice/audio files do NOT go through
+ * the server route: Catbox rejects uploads from the Vercel server IPs
+ * ("Invalid uploader"), so audio is uploaded DIRECTLY to Catbox from the
+ * phone, anonymously (no userhash, no credential in the app) — from the
+ * phone's own connection it uploads fine, like a guest upload. Plain
+ * HttpURLConnection throughout, like the rest of the app; no new
  * dependencies. Every call throws on transport or HTTP errors so the caller
  * (the outbox loop) can retry on the next cycle.
  */
@@ -29,6 +33,9 @@ object HelpChatApi {
 
     /** The updates site's upload route: multipart field `fileToUpload` -> {success, url}. */
     const val UPLOAD_MEDIA_URL = "https://ahmadi-updates-gamma.vercel.app/api/upload-media"
+
+    /** Catbox file API — audio is uploaded here directly from the phone. */
+    private const val CATBOX_API_URL = "https://catbox.moe/user/api.php"
 
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
@@ -150,12 +157,63 @@ object HelpChatApi {
     }
 
     /**
-     * Uploads a picture or a voice file through the updates site. Returns the
-     * public URL, or null when the upload failed (the caller keeps the message
-     * queued and retries). Chunked resume is the server's job; the file here
-     * is small (pictures are compressed before this call, voice is Opus/AAC).
+     * Uploads a picture or a voice file and returns the public URL, or null
+     * when the upload failed (the caller keeps the message queued and
+     * retries). Pictures go through the updates site (imgbb). Voice/audio
+     * goes DIRECTLY to Catbox from the phone — Catbox rejects uploads from
+     * the Vercel server IPs, so routing audio through the server could never
+     * work; from the phone it uploads fine. Chunked resume is the server's
+     * job for pictures; the files here are small (pictures are compressed
+     * before this call, voice is Opus/AAC).
      */
     fun uploadMedia(file: File, fileName: String): String? {
+        return if (isAudio(fileName)) uploadToCatbox(file, fileName)
+        else uploadViaServer(file, fileName)
+    }
+
+    private fun isAudio(fileName: String): Boolean {
+        val lower = fileName.lowercase()
+        return lower.endsWith(".m4a") || lower.endsWith(".ogg") ||
+            lower.endsWith(".opus") || lower.endsWith(".mp3") ||
+            lower.endsWith(".wav") || lower.endsWith(".aac") ||
+            lower.endsWith(".amr")
+    }
+
+    /**
+     * Direct anonymous upload to Catbox (no userhash — no credential lives
+     * in the app). Returns the public files.catbox.moe URL, or null when
+     * the upload failed. The response body is the plain-text URL.
+     */
+    private fun uploadToCatbox(file: File, fileName: String): String? {
+        val boundary = "----AlahmadyHelpChat${System.currentTimeMillis()}"
+        val conn = (URL(CATBOX_API_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = 120_000
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            setRequestProperty("Accept", "text/plain")
+        }
+        conn.outputStream.buffered().use { out ->
+            fun line(s: String) = out.write((s + "\r\n").toByteArray(Charsets.UTF_8))
+            line("--$boundary")
+            line("Content-Disposition: form-data; name=\"reqtype\"")
+            line("")
+            line("fileupload")
+            line("--$boundary")
+            line("Content-Disposition: form-data; name=\"fileToUpload\"; filename=\"$fileName\"")
+            line("Content-Type: ${guessMime(fileName)}")
+            line("")
+            FileInputStream(file).use { input -> input.copyTo(out) }
+            out.write("\r\n".toByteArray(Charsets.UTF_8))
+            line("--$boundary--")
+        }
+        val body = readBody(conn).trim()
+        if (conn.responseCode !in 200..299) return null
+        return body.takeIf { it.startsWith("http") }
+    }
+
+    private fun uploadViaServer(file: File, fileName: String): String? {
         val boundary = "----AlahmadyHelpChat${System.currentTimeMillis()}"
         val conn = (URL(UPLOAD_MEDIA_URL).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"

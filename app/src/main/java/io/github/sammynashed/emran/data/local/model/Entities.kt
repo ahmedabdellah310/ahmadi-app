@@ -45,6 +45,6 @@ data class HelpChatMessageEntity(
     val hiddenLocally: Boolean,
     val pinnedLocally: Boolean,
     val voiceDurationSec: Int,
-    val status: String, // 'pending' | 'processing' | 'answered'
+    val status: String, // 'pending' | 'processing' | 'answered' (+ local-only 'failed')
     val createdAt: Long,
 )

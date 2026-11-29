@@ -341,7 +341,6 @@ fun FineTuneScreen(
                         SettingsRow(
                             icon = Icons.Outlined.ChatBubble,
                             title = if (ar) "مساعد الأحمدي AI" else "Alahmady AI Assistant",
-                            value = if (ar) "اسأل عن أي حاجة — يرد عليك فورًا" else "Ask anything — replies instantly",
                             onClick = onOpenHelpChat,
                             trailing = {
                                 Box(

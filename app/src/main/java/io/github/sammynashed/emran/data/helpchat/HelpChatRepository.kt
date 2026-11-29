@@ -11,6 +11,8 @@ import io.github.sammynashed.emran.data.local.db.AppDatabase
 import io.github.sammynashed.emran.data.local.db.HelpChatDao
 import io.github.sammynashed.emran.data.local.model.HelpChatMessageEntity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -44,6 +46,14 @@ class HelpChatRepository(context: Context) {
 
     val messages: Flow<List<HelpChatMessageEntity>> = dao.all()
 
+    /**
+     * Consecutive failed send attempts per local row (in memory only). After
+     * MAX_SEND_ATTEMPTS the row is marked 'failed' and shown as such instead
+     * of hanging on the clock forever — a voice note whose upload the server
+     * rejects (e.g. Catbox) fails every time, so it must surface, not spin.
+     */
+    private val sendFailures = mutableMapOf<String, Int>()
+
     fun isOnline(): Boolean {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return false
@@ -66,7 +76,13 @@ class HelpChatRepository(context: Context) {
 
     /** Pulls the server's rows for this session into Room. The server is
      * authoritative for remote fields; local-only flags and the pending media
-     * path are kept. Throws on transport errors; the caller retries. */
+     * path are kept. Throws on transport errors; the caller retries.
+     *
+     * Dedupe: when a server row arrives, a local echo of the same message
+     * (same direction + kind + content, created minutes earlier, still
+     * unsent) is MERGED into the server row — the echo takes the server id
+     * instead of a second bubble appearing next to it. Any other local row
+     * already carrying that server id is deleted. */
     suspend fun syncFromServer() {
         val sessionId = ensureSessionId() ?: return
         val remote = HelpChatApi.fetchMessages(sessionId)
@@ -86,44 +102,101 @@ class HelpChatRepository(context: Context) {
                         createdAt = row.createdAtMillis,
                     )
                 )
+                dao.deleteDuplicates(row.id, existing.localId)
             } else {
-                dao.upsert(
-                    HelpChatMessageEntity(
-                        localId = row.id,
-                        remoteId = row.id,
-                        sessionKey = sessionKey,
-                        direction = row.direction,
-                        kind = row.kind,
-                        content = row.content,
-                        mediaUrl = row.mediaUrl,
-                        localMediaPath = null,
-                        replyToId = row.replyToId,
-                        reactionsJson = HelpChatJson.reactionsToJson(row.reactions),
-                        deletedForJson = HelpChatJson.deletedForToJson(row.deletedFor),
-                        deletedForEveryone = row.deletedForEveryone,
-                        hiddenLocally = sessionKey in row.deletedFor,
-                        pinnedLocally = false,
-                        voiceDurationSec = row.content.toIntOrNull() ?: 0,
-                        status = row.status,
-                        createdAt = row.createdAtMillis,
+                val echo = findEchoFor(row)
+                if (echo != null) {
+                    // The echo IS this server row: adopt the server id and
+                    // keep the local media path until the upload lands.
+                    dao.upsert(
+                        echo.copy(
+                            remoteId = row.id,
+                            content = row.content,
+                            mediaUrl = row.mediaUrl ?: echo.mediaUrl,
+                            replyToId = row.replyToId,
+                            reactionsJson = HelpChatJson.reactionsToJson(row.reactions),
+                            deletedForJson = HelpChatJson.deletedForToJson(row.deletedFor),
+                            deletedForEveryone = row.deletedForEveryone,
+                            hiddenLocally = echo.hiddenLocally || sessionKey in row.deletedFor,
+                            status = row.status,
+                            createdAt = row.createdAtMillis,
+                        )
                     )
-                )
+                    dao.deleteDuplicates(row.id, echo.localId)
+                } else {
+                    dao.upsert(
+                        HelpChatMessageEntity(
+                            localId = row.id,
+                            remoteId = row.id,
+                            sessionKey = sessionKey,
+                            direction = row.direction,
+                            kind = row.kind,
+                            content = row.content,
+                            mediaUrl = row.mediaUrl,
+                            localMediaPath = null,
+                            replyToId = row.replyToId,
+                            reactionsJson = HelpChatJson.reactionsToJson(row.reactions),
+                            deletedForJson = HelpChatJson.deletedForToJson(row.deletedFor),
+                            deletedForEveryone = row.deletedForEveryone,
+                            hiddenLocally = sessionKey in row.deletedFor,
+                            pinnedLocally = false,
+                            voiceDurationSec = row.content.toIntOrNull() ?: 0,
+                            status = row.status,
+                            createdAt = row.createdAtMillis,
+                        )
+                    )
+                }
             }
         }
     }
 
+    /** The unsent local echo of a server row, if exactly one fits. */
+    private suspend fun findEchoFor(row: HelpChatJson.Remote): HelpChatMessageEntity? {
+        val candidates = dao.findEchoCandidates(
+            direction = row.direction,
+            kind = row.kind,
+            content = row.content,
+            sinceMillis = row.createdAtMillis - ECHO_MATCH_WINDOW_MS,
+        )
+        return candidates.firstOrNull()
+    }
+
     /** Sends every outbox row: media first (when it still has a local file),
      * then the message itself. One failure only skips that row until the next
-     * cycle; it never blocks the others. */
+     * cycle; it never blocks the others.
+     *
+     * Idempotency: the whole outbox is sent under one Mutex. The screen's
+     * 2 s loop and the immediate send after a tap both call this — without
+     * the lock two runs read the same unsent row and inserted it TWICE on
+     * the server (the live session showed the same photo and the same text
+     * twice, and the bot answered twice). With the lock, the second run
+     * re-reads the outbox after the first finishes and finds it empty.
+     * A media upload that keeps failing never blocks the other rows, and
+     * after MAX_SEND_ATTEMPTS the row is marked 'failed' and shown as such
+     * instead of hanging on the clock forever. */
     suspend fun sendPending() {
+        sendMutex.withLock { sendPendingLocked() }
+    }
+
+    private suspend fun sendPendingLocked() {
         val sessionId = ensureSessionId() ?: return
         for (msg in dao.unsent()) {
             try {
                 var mediaUrl = msg.mediaUrl
                 if (mediaUrl == null && msg.localMediaPath != null) {
                     val file = File(msg.localMediaPath)
-                    if (!file.exists()) continue
-                    mediaUrl = HelpChatApi.uploadMedia(file, file.name) ?: continue
+                    if (!file.exists()) {
+                        // The local file is gone (cache cleared): this media
+                        // message can never be sent; mark it failed instead
+                        // of retrying a file that will never exist again.
+                        markFailed(msg)
+                        continue
+                    }
+                    mediaUrl = HelpChatApi.uploadMedia(file, file.name)
+                    if (mediaUrl == null) {
+                        noteSendFailure(msg)
+                        continue
+                    }
                     dao.upsert(msg.copy(mediaUrl = mediaUrl))
                 }
                 val posted = HelpChatApi.insertMessage(
@@ -133,7 +206,12 @@ class HelpChatRepository(context: Context) {
                     content = msg.content,
                     mediaUrl = mediaUrl,
                     replyToId = msg.replyToId?.let { resolveRemoteReplyId(it) },
-                ) ?: continue
+                )
+                if (posted == null) {
+                    noteSendFailure(msg)
+                    continue
+                }
+                sendFailures.remove(msg.localId)
                 dao.upsert(
                     msg.copy(
                         remoteId = posted.id,
@@ -143,9 +221,32 @@ class HelpChatRepository(context: Context) {
                     )
                 )
             } catch (_: Exception) {
-                // Stays in the outbox; the next cycle retries it.
+                noteSendFailure(msg)
             }
         }
+    }
+
+    /** One failed attempt; after MAX_SEND_ATTEMPTS the row shows as failed. */
+    private suspend fun noteSendFailure(msg: HelpChatMessageEntity) {
+        val fails = (sendFailures[msg.localId] ?: 0) + 1
+        if (fails >= MAX_SEND_ATTEMPTS) {
+            sendFailures.remove(msg.localId)
+            markFailed(msg)
+        } else {
+            sendFailures[msg.localId] = fails
+        }
+    }
+
+    private suspend fun markFailed(msg: HelpChatMessageEntity) {
+        dao.upsert(msg.copy(status = "failed"))
+    }
+
+    /** Retries a failed row in place: same local id, never a second row. */
+    suspend fun retryMessage(localId: String) {
+        val msg = dao.byLocalId(localId) ?: return
+        if (msg.remoteId != null) return
+        sendFailures.remove(localId)
+        dao.upsert(msg.copy(status = "pending"))
     }
 
     /** A reply_to_id may point at a local row that has not been uploaded yet;
@@ -331,5 +432,13 @@ class HelpChatRepository(context: Context) {
         private const val PREF_SESSION_ID = "help_chat_session_id"
         private const val MAX_IMAGE_SIDE = 1280
         private const val JPEG_QUALITY = 72
+        /** Failed send attempts before a row is shown as failed, not pending. */
+        private const val MAX_SEND_ATTEMPTS = 3
+        /** A server row can only be the echo of a local row this recent. */
+        private const val ECHO_MATCH_WINDOW_MS = 10 * 60 * 1000L
     }
+
+    /** Serialises the outbox: two concurrent send runs used to insert the
+     * same message twice on the server (see sendPending). */
+    private val sendMutex = Mutex()
 }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,10 +35,13 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,6 +53,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.Pause
@@ -65,6 +70,8 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -75,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -82,12 +90,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -109,6 +120,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 
 /** Gold of the approved previews, also the app's classic gold family. */
@@ -137,13 +151,17 @@ class HelpChatViewModel(application: Application) : AndroidViewModel(application
     val sessionKey: String = repo.sessionKey
 
     val messages: StateFlow<List<HelpChatMessageEntity>> = repo.messages
-        .map { list -> list.filter { !it.hiddenLocally } }
+        .map { list -> dedupeVisible(list.filter { !it.hiddenLocally }) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** The bot is working on an answer while any of my messages is 'processing'. */
     val isTyping: StateFlow<Boolean> = messages
         .map { list -> list.any { it.direction == "user" && it.status == "processing" } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    // Double-tap guard for the send button (same text within a second = one send).
+    private var lastSentText: String? = null
+    private var lastSentAtMs: Long = 0L
 
     // ---- voice playback (one at a time) ----
     var playingId by mutableStateOf<String?>(null)
@@ -179,8 +197,23 @@ class HelpChatViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun sendText(text: String, replyToLocalId: String?) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        // Double-tap guard: the same text twice within a second is one send.
+        val now = System.currentTimeMillis()
+        if (trimmed == lastSentText && now - lastSentAtMs < 1_000) return
+        lastSentText = trimmed
+        lastSentAtMs = now
         viewModelScope.launch(Dispatchers.IO) {
-            repo.sendText(text, replyToLocalId)
+            repo.sendText(trimmed, replyToLocalId)
+            runCatching { repo.sendPending() }
+        }
+    }
+
+    /** A failed message is retried in place — never as a second row. */
+    fun retryMessage(localId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.retryMessage(localId)
             runCatching { repo.sendPending() }
         }
     }
@@ -366,10 +399,40 @@ fun HelpChatScreen(onBack: () -> Unit) {
     val messages by viewModel.messages.collectAsState()
     val isTyping by viewModel.isTyping.collectAsState()
 
+    // WhatsApp behaviour: the list is anchored at the newest message, and it
+    // jumps back to the bottom when the keyboard opens or a new message
+    // arrives while the user is already near the bottom.
+    val listState = rememberLazyListState()
+    // Keyboard visibility without the Compose WindowInsets.ime API (it does
+    // not resolve in this project's Compose version): watch the visible
+    // display frame — with adjustResize it shrinks above the keyboard.
+    val view = LocalView.current
+    var imeVisible by remember { mutableStateOf(false) }
+    DisposableEffect(view) {
+        val rect = android.graphics.Rect()
+        val listener = android.view.ViewTreeObserver.OnGlobalLayoutListener {
+            view.getWindowVisibleDisplayFrame(rect)
+            val screenHeight = view.resources.displayMetrics.heightPixels
+            imeVisible = screenHeight - rect.bottom > screenHeight * 0.15
+        }
+        view.viewTreeObserver.addOnGlobalLayoutListener(listener)
+        listener.onGlobalLayout()
+        onDispose { view.viewTreeObserver.removeOnGlobalLayoutListener(listener) }
+    }
+    LaunchedEffect(imeVisible) {
+        if (imeVisible) listState.animateScrollToItem(0)
+    }
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty() && listState.firstVisibleItemIndex <= 2) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
     var text by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<HelpChatMessageEntity?>(null) }
     var sheetMessage by remember { mutableStateOf<HelpChatMessageEntity?>(null) }
     var emojiPickerOpen by remember { mutableStateOf(false) }
+    var viewerMessage by remember { mutableStateOf<HelpChatMessageEntity?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     // The real launcher icon, circular with a gold border — read at runtime,
@@ -404,7 +467,12 @@ fun HelpChatScreen(onBack: () -> Unit) {
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    // One IME consumer only: the root takes the keyboard inset (the manifest
+    // sets adjustResize, so after a resize this is 0; on devices where the
+    // window does not resize, this padding is what lifts the input bar).
+    // It must NOT also sit on the input row — that double-counted the inset
+    // and floated the input bar a whole keyboard-height above the keyboard.
+    Box(Modifier.fillMaxSize().imePadding()) {
         Column(Modifier.fillMaxSize()) {
             // ---- header: back, the real app icon in a gold circle, name, state ----
             Row(
@@ -442,7 +510,7 @@ fun HelpChatScreen(onBack: () -> Unit) {
                     )
                     Text(
                         if (isTyping) (if (ar) "يكتب…" else "typing…")
-                        else (if (ar) "● متصل الآن — يرد فورًا" else "● Online — replies instantly"),
+                        else (if (ar) "● متصل الآن" else "● Online"),
                         color = if (isTyping) HelpGold else Color(0xFF5BD58A),
                         fontSize = 12.sp, maxLines = 1,
                     )
@@ -450,27 +518,40 @@ fun HelpChatScreen(onBack: () -> Unit) {
             }
 
             // ---- messages (newest at the bottom, like WhatsApp) ----
+            // WhatsApp spacing: a clear gap when the sender changes, a small
+            // one between consecutive bubbles from the same sender — never a
+            // uniform pile. The gap is computed per item against the bubble
+            // shown directly above it (index+1 in the reversed list).
+            val reversed = messages.asReversed()
             LazyColumn(
+                state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
                 reverseLayout = true,
             ) {
                 if (isTyping) {
                     item(key = "typing") { TypingBubble() }
                 }
-                items(messages.asReversed(), key = { it.localId }) { msg ->
-                    MessageRow(
-                        msg = msg,
-                        replyTarget = msg.replyToId?.let { byId[it] },
-                        ownSessionKey = viewModel.sessionKey,
-                        isPlaying = viewModel.playingId == msg.localId && viewModel.playing,
-                        playingPositionMs = if (viewModel.playingId == msg.localId) viewModel.playingPositionMs else 0,
-                        playingDurationMs = if (viewModel.playingId == msg.localId) viewModel.playingDurationMs else (msg.voiceDurationSec * 1000),
-                        onReply = { replyTarget = it },
-                        onLongPress = { sheetMessage = it },
-                        onTogglePlay = { viewModel.togglePlay(it) },
-                    )
+                itemsIndexed(reversed, key = { _, it -> it.localId }) { index, msg ->
+                    val above = reversed.getOrNull(index + 1)
+                    val gap = if (above == null || above.direction != msg.direction) 10.dp else 2.dp
+                    Column {
+                        Spacer(Modifier.height(gap))
+                        MessageRow(
+                            msg = msg,
+                            replyTarget = msg.replyToId?.let { byId[it] },
+                            ownSessionKey = viewModel.sessionKey,
+                            isPlaying = viewModel.playingId == msg.localId && viewModel.playing,
+                            playingPositionMs = if (viewModel.playingId == msg.localId) viewModel.playingPositionMs else 0,
+                            playingDurationMs = if (viewModel.playingId == msg.localId) viewModel.playingDurationMs else (msg.voiceDurationSec * 1000),
+                            onReply = { replyTarget = it },
+                            onLongPress = { sheetMessage = it },
+                            onTogglePlay = { viewModel.togglePlay(it) },
+                            onRetry = { viewModel.retryMessage(it.localId) },
+                            onImageClick = { viewerMessage = it },
+                        )
+                    }
                 }
             }
 
@@ -556,8 +637,7 @@ fun HelpChatScreen(onBack: () -> Unit) {
                 }
             } else {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
-                        .imePadding(),
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = { pickImage.launch("image/*") }) {
@@ -690,6 +770,11 @@ fun HelpChatScreen(onBack: () -> Unit) {
                 }
             }
         }
+
+        // ---- fullscreen image viewer (tap a photo, like WhatsApp) ----
+        viewerMessage?.let { msg ->
+            FullscreenImageViewer(msg = msg, onClose = { viewerMessage = null })
+        }
     }
 }
 
@@ -770,10 +855,15 @@ private fun MessageRow(
     onReply: (HelpChatMessageEntity) -> Unit,
     onLongPress: (HelpChatMessageEntity) -> Unit,
     onTogglePlay: (HelpChatMessageEntity) -> Unit,
+    onRetry: (HelpChatMessageEntity) -> Unit,
+    onImageClick: (HelpChatMessageEntity) -> Unit,
 ) {
     val sky = LocalSky.current
     val ar = LocalAppLanguage.current == "ar"
     val isMine = msg.direction == "user"
+    // Failed = my message that never reached the server after repeated tries.
+    // It shows a red mark and retries in place on tap — never a second row.
+    val isFailed = isMine && msg.remoteId == null && msg.status == "failed"
     var offsetX by remember(msg.localId) { mutableFloatStateOf(0f) }
     val reactions = remember(msg.reactionsJson) {
         HelpChatJson.jsonToReactions(msg.reactionsJson)
@@ -813,11 +903,18 @@ private fun MessageRow(
         }
         Box(
             Modifier
+                .widthIn(max = 300.dp)
                 .let {
                     // A deleted-for-everyone message keeps its place but shows
                     // only the placeholder; it has no actions.
                     if (msg.deletedForEveryone) it else it.combinedClickable(
-                        onClick = {},
+                        onClick = {
+                            when {
+                                isFailed -> onRetry(msg)
+                                msg.kind == "voice" -> onTogglePlay(msg)
+                                msg.kind == "image" -> onImageClick(msg)
+                            }
+                        },
                         onLongClick = { onLongPress(msg) },
                     )
                 }
@@ -884,15 +981,29 @@ private fun MessageRow(
                             fontSize = 15.sp,
                         )
                     }
-                    // Delivery ticks on my own messages: clock while it is still
-                    // in the outbox, ✓ sent, ✓✓ delivered, blue ✓✓ read.
-                    if (isMine) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 2.dp),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (msg.remoteId == null) {
+                    // Time + ticks inside the bubble's bottom corner (WhatsApp):
+                    // clock while it is still in the outbox, ✓ sent, ✓✓
+                    // delivered, blue ✓✓ read; a red mark when it failed.
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            formatTime(msg.createdAt),
+                            color = (if (isMine) HelpGoldDark else sky.inkSoft)
+                                .copy(alpha = 0.7f),
+                            fontSize = 11.sp,
+                        )
+                        if (isMine) {
+                            Spacer(Modifier.width(4.dp))
+                            if (isFailed) {
+                                Icon(
+                                    Icons.Filled.Error, contentDescription = null,
+                                    tint = DangerRed,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            } else if (msg.remoteId == null) {
                                 Icon(
                                     Icons.Filled.Schedule, contentDescription = null,
                                     tint = HelpGoldDark.copy(alpha = 0.7f),
@@ -913,6 +1024,26 @@ private fun MessageRow(
                         }
                     }
                 }
+            }
+        }
+        // A failed send says so out loud and retries on tap — it never sits
+        // on the clock forever.
+        if (isFailed) {
+            Spacer(Modifier.height(3.dp))
+            Row(
+                Modifier.clickable { onRetry(msg) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Filled.Error, contentDescription = null,
+                    tint = DangerRed, modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    if (ar) "فشل الإرسال — اضغط لإعادة المحاولة"
+                    else "Send failed — tap to retry",
+                    color = DangerRed, fontSize = 12.sp,
+                )
             }
         }
         // Reaction pills under the bubble.
@@ -1045,4 +1176,105 @@ private fun formatDuration(totalSeconds: Int): String {
     val m = totalSeconds / 60
     val s = totalSeconds % 60
     return "%d:%02d".format(m, s)
+}
+
+private fun formatTime(millis: Long): String {
+    return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(millis))
+}
+
+/**
+ * Render-time dedupe safety net (the real merge happens in the repository's
+ * sync): one row per server id, and a local echo is dropped when its server
+ * row already arrived. Matching is one-to-one (each server row absorbs at
+ * most one echo) so sending the same text twice never collapses two real
+ * messages into one.
+ */
+private fun dedupeVisible(list: List<HelpChatMessageEntity>): List<HelpChatMessageEntity> {
+    val serverRows = mutableListOf<HelpChatMessageEntity>()
+    val seenRemote = HashSet<String>()
+    val echoes = mutableListOf<HelpChatMessageEntity>()
+    for (m in list) {
+        val remote = m.remoteId
+        if (remote != null) {
+            if (seenRemote.add(remote)) serverRows.add(m)
+        } else {
+            echoes.add(m)
+        }
+    }
+    val usedServer = HashSet<String>()
+    val kept = serverRows.toMutableList()
+    for (echo in echoes) {
+        val match = serverRows.firstOrNull { s ->
+            s.remoteId !in usedServer &&
+                s.direction == echo.direction && s.kind == echo.kind &&
+                s.content == echo.content &&
+                s.createdAt in echo.createdAt..(echo.createdAt + 10 * 60 * 1000)
+        }
+        if (match?.remoteId != null) {
+            usedServer.add(match.remoteId)
+        } else {
+            kept.add(echo)
+        }
+    }
+    return kept.sortedBy { it.createdAt }
+}
+
+/**
+ * Fullscreen photo viewer (WhatsApp style): black background, the photo
+ * fitted to the screen, pinch-to-zoom, drag down to close, a close button,
+ * and the system back button. Voice notes and files keep their own
+ * behaviour — tapping a voice bubble plays it.
+ */
+@Composable
+private fun FullscreenImageViewer(msg: HelpChatMessageEntity, onClose: () -> Unit) {
+    val model: Any? = msg.mediaUrl ?: msg.localMediaPath?.let { File(it) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    BackHandler(onBack = onClose)
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            if (model != null) {
+                AsyncImage(
+                    model = model,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        }
+                        .pointerInput(Unit) {
+                            var downPan = 0f
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                if (zoom != 1f) {
+                                    scale = (scale * zoom).coerceIn(1f, 4f)
+                                    downPan = 0f
+                                    if (scale <= 1f) offset = Offset.Zero
+                                } else if (scale > 1f) {
+                                    offset += pan
+                                } else {
+                                    // Not zoomed: a long drag down closes the viewer.
+                                    downPan += pan.y
+                                    if (downPan > 300f) onClose()
+                                }
+                            }
+                        },
+                )
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+            ) {
+                Icon(
+                    Icons.Filled.Close, contentDescription = null,
+                    tint = Color.White, modifier = Modifier.size(28.dp),
+                )
+            }
+        }
+    }
 }
