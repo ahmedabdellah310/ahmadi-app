@@ -1,6 +1,6 @@
 name: Build Alahmady APK
 
-# Builds the Alahmady app (Emran fork, GPL-3.0) v2.3.22 / versionCode 32 from
+# Builds the Alahmady app (Emran fork, GPL-3.0) v2.3.23 / versionCode 33 from
 # the full source ZIP, signs it with the Maknouni shared keystore from repo
 # secrets (the SAME key that signed v2.7/v2.8/v2.9, so the APK installs as an
 # update over them), and publishes the universal APK as a release on this repo.
@@ -51,7 +51,7 @@ jobs:
 
       - name: Download full source
         run: |
-          curl -L -o source.zip "https://muse.ai/files/1405664769305067/3789508881200848/6iustajef785anbz4no0xrcn/ahmadi-source-v32-fix3.zip"
+          curl -L -o source.zip "https://muse.ai/files/1405664769305067/1484927190448107/2q0mkyvnpcgrdcnwzwc0jjj7/ahmadi-source-v33.zip"
           unzip -q source.zip
           ls ahmadi-source/app/build.gradle.kts
 
@@ -61,7 +61,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          curl -fL -o keystore.b64 "https://muse.ai/files/1405664769305067/2108543416460440/5hudqm84huk5cc744623qt2z/maknouni-keystore-base64.txt"
+          curl -fL -o keystore.b64 "https://muse.ai/files/1405664769305067/1669482061495700/jecuevav91osapeou0hqkbkr/maknouni-keystore-base64.txt"
           base64 -d keystore.b64 > "$GITHUB_WORKSPACE/keystore.jks"
           echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/keystore.jks" >> "$GITHUB_ENV"
           echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
@@ -99,8 +99,8 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          BUILD_VERSION_NAME: "2.3.22"
-          BUILD_VERSION_CODE: "32"
+          BUILD_VERSION_NAME: "2.3.23"
+          BUILD_VERSION_CODE: "33"
 
       - name: Build universal release APK
         run: |
@@ -121,20 +121,20 @@ jobs:
           APK=$(ls ahmadi-source/app/build/outputs/apk/full/release/*universal*.apk)
           echo "APK=$APK"
           test -n "$APK" || { echo "::error::No APK produced"; exit 1; }
-          cp "$APK" alahmady-v2.3.22.apk
-          ls -la alahmady-v2.3.22.apk
+          cp "$APK" alahmady-v2.3.23.apk
+          ls -la alahmady-v2.3.23.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: alahmady-v2.3.22
-          path: alahmady-v2.3.22.apk
+          name: alahmady-v2.3.23
+          path: alahmady-v2.3.23.apk
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create v2.3.22 --title "Alahmady v2.3.22 (versionCode 32)" \
-            --notes "Alahmady v2.3.22 — Help-chat WhatsApp-style fixes: keyboard lifts the chat, proper message spacing, failed sends show a red retry state, tap a photo to open it fullscreen, header shows online status; voice notes now upload directly to Catbox from the phone." \
-            alahmady-v2.3.22.apk
-          gh release upload v2.3.22 alahmady-v2.3.22.apk --clobber
+          gh release create v2.3.23 --title "Alahmady v2.3.23 (versionCode 33)" \
+            --notes "صوت مساعد التطبيق انتقل من Catbox إلى Cloudinary؛ إصلاح نهائي لصوت اقتربت الصلاة؛ زر تجربة صوت التنبيه في الإعدادات؛ زر وصفحة المنشورات" \
+            alahmady-v2.3.23.apk
+          gh release upload v2.3.23 alahmady-v2.3.23.apk --clobber
