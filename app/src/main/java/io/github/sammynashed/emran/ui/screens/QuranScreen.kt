@@ -28,9 +28,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.material3.*
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
@@ -2042,6 +2045,7 @@ fun QuranScreen(
                     // share, or share as a picture. Tafsir no longer opens
                     // straight from the tap.
                     val menu = ayahMenu
+                    val ar = lang == "ar"
                     if (menu != null) {
                         val (s, a) = menu
                         val ayahText = remember(s, a, state.verses) {
