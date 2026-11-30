@@ -51,7 +51,7 @@ jobs:
 
       - name: Download full source
         run: |
-          curl -L -o source.zip "https://muse.ai/files/1405664769305067/1689064689219660/1099lhvb6wbzt4zk4gbx1beq/ahmadi-source-v35.zip"
+          curl -L -o source.zip "https://github.com/ahmedabdellah310/ahmadi-releases/releases/download/source-v36/ahmadi-source-v36.zip"
           unzip -q source.zip
           ls ahmadi-source/app/build.gradle.kts
 
@@ -99,8 +99,8 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          BUILD_VERSION_NAME: "2.5.0"
-          BUILD_VERSION_CODE: "35"
+          BUILD_VERSION_NAME: "2.6.0"
+          BUILD_VERSION_CODE: "36"
 
       - name: Build universal release APK
         run: |
@@ -121,20 +121,20 @@ jobs:
           APK=$(ls ahmadi-source/app/build/outputs/apk/full/release/*universal*.apk)
           echo "APK=$APK"
           test -n "$APK" || { echo "::error::No APK produced"; exit 1; }
-          cp "$APK" alahmady-v2.5.0.apk
-          ls -la alahmady-v2.5.0.apk
+          cp "$APK" alahmady-v2.6.0.apk
+          ls -la alahmady-v2.6.0.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: alahmady-v2.5.0
-          path: alahmady-v2.5.0.apk
+          name: alahmady-v2.6.0
+          path: alahmady-v2.6.0.apk
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create v2.5.0 --title "Alahmady v2.5.0 (versionCode 35)" \
+          gh release create v2.6.0 --title "Alahmady v2.6.0 (versionCode 36)" \
             --notes "عرض الوسائط مثل مكنوني، إشعارات وتحديث لحظي، آية اليوم في الأعلى، شاشة بعد الأذان، بحث المصحف وخيارات الآية، نطق كلمة بكلمة، كل محافظات مصر بمراكزها وقراها، خيارات الثيم." \
-            alahmady-v2.5.0.apk
-          gh release upload v2.5.0 alahmady-v2.5.0.apk --clobber
+            alahmady-v2.6.0.apk
+          gh release upload v2.6.0 alahmady-v2.6.0.apk --clobber
