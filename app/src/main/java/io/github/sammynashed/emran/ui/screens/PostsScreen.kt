@@ -87,7 +87,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
@@ -674,15 +676,33 @@ private fun PostVideo(url: String, ar: Boolean) {
             showControls = false
         }
     }
+    // Never spin forever: if the player is still buffering 15 s after
+    // the tap, show the "couldn't play / open in browser" row instead.
+    // If it recovers later, the READY callback clears the failure.
+    LaunchedEffect(isLoading, current) {
+        if (isLoading && current != null) {
+            delay(15_000)
+            if (isLoading) { failed = true; isLoading = false }
+        }
+    }
     fun togglePlay() {
         val p = current
         when {
             p == null -> {
-                val created = ExoPlayer.Builder(context).build().apply {
+                failed = false
+                // Browser-like User-Agent: some CDNs/edge filters stall or
+                // challenge the default ExoPlayer UA, leaving the player
+                // buffering forever. Redirects stay allowed.
+                val dataSourceFactory = DefaultHttpDataSource.Factory()
+                    .setUserAgent("Mozilla/5.0 (Linux; Android 14; Moto G35 5G) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                    .setAllowCrossProtocolRedirects(true)
+                val created = ExoPlayer.Builder(context)
+                    .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                    .build().apply {
                     addListener(object : Player.Listener {
                         override fun onPlaybackStateChanged(state: Int) {
                             if (state == Player.STATE_BUFFERING) isLoading = true
-                            if (state == Player.STATE_READY) isLoading = false
+                            if (state == Player.STATE_READY) { isLoading = false; failed = false }
                             if (state == Player.STATE_ENDED) { isPlaying = false; isLoading = false }
                         }
                         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {

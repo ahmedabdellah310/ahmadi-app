@@ -299,6 +299,8 @@ fun MushafPageView(
                                     items = slot.items,
                                     fontSp = fontSp,
                                     mode = if (special) LineMode.Centre else LineMode.Justify,
+                                    stretch = lineMayStretch(slots, i, nextFirst),
+                                    availPx = areaWPx,
                                     params = draw,
                                     measurer = measurer,
                                     onAyahTap = onAyahTap,
@@ -473,6 +475,10 @@ private fun MushafLine(
     items: List<Item>,
     fontSp: Float,
     mode: LineMode,
+    /** False for a line that ends its surah: it keeps its natural width, centred, as in print. */
+    stretch: Boolean = true,
+    /** The line's width in px: what kashida stretching fills the line to. */
+    availPx: Float = 0f,
     params: DrawParams,
     measurer: TextMeasurer,
     onAyahTap: ((Int, Int) -> Boolean)?,
@@ -505,8 +511,14 @@ private fun MushafLine(
     // Measured once per line and colour scheme. Hifz state is applied in the draw pass.
     // Mistake display is part of the measure: a wrong word is drawn red, so the
     // layout is re-measured when the toggle (or the wrong set) changes.
-    val laid = remember(items, fontSp, params.tajweed, params.dark, params.ink, params.ornament, params.showMistakes, params.wrongAyahs) {
-        items.map { measureItem(it, fontSp, params, measurer) }
+    // Kashida justification: stretch the line to both edges by lengthening
+    // letters, the printed muṣḥaf's way, instead of widening the spaces
+    // between words or centring a short line with empty margins both sides.
+    val drawItems = remember(items, fontSp, mode, stretch, availPx) {
+        if (mode == LineMode.Justify && stretch) stretchLineItems(items, fontSp, measurer, density, availPx) else items
+    }
+    val laid = remember(drawItems, fontSp, params.tajweed, params.dark, params.ink, params.ornament, params.showMistakes, params.wrongAyahs) {
+        drawItems.map { measureItem(it, fontSp, params, measurer) }
     }
     Canvas(modifier.then(tapModifier)) {
         hits.clear()
@@ -537,7 +549,7 @@ private fun MushafLine(
         val cy = size.height / 2f
         val p = params
         laid.forEachIndexed { i, word ->
-            val item = items[i]
+            val item = drawItems[i]
             val layout = word.layout
             val w = word.width * scaleX
             val x = right - w
@@ -593,6 +605,152 @@ private fun MushafLine(
             }
         }
     }
+}
+
+/** U+0640 ARABIC TATWEEL (kashida): the stroke the printed muṣḥaf lengthens to fill a line. */
+private const val TATWEEL = '\u0640'
+
+/** Most tatweels on one insertion point before the word gaps take the rest. */
+private const val MAX_TATWEEL_PER_POINT = 6
+
+/** A line is only stretched when it is at least this full already; a shorter line is a genuine end-of-surah line and stays centred. */
+private const val MIN_STRETCH_FILL = 0.55f
+
+/** Letters that do not join to the following letter, so no kashida can follow them. */
+private val NO_FORWARD_JOIN = setOf(
+    'ا', 'أ', 'إ', 'آ', 'ٱ', 'د', 'ذ', 'ر', 'ز', 'و', 'ؤ', 'ة', 'ء', 'ۓ', 'ۃ',
+)
+
+/** Letters that do not join from the preceding letter, so no kashida can precede them. */
+private val NO_BACKWARD_JOIN = setOf('ا', 'أ', 'إ', 'آ', 'ٱ', 'ء')
+
+private fun isCombiningMark(c: Char): Boolean {
+    val t = Character.getType(c)
+    return t == Character.NON_SPACING_MARK.toInt() ||
+        t == Character.ENCLOSING_MARK.toInt() ||
+        t == Character.COMBINING_SPACING_MARK.toInt()
+}
+
+/**
+ * Insertion offsets in [word] where a tatweel may go: after a forward-joining base
+ * letter (and its marks) and before a backward-joining base letter.
+ */
+private fun stretchPoints(word: String): List<Int> {
+    val points = ArrayList<Int>()
+    val chars = word.toCharArray()
+    var prevBase: Char? = null
+    var prevEnd = 0
+    var i = 0
+    while (i < chars.size) {
+        val c = chars[i]
+        if (isCombiningMark(c) || c == TATWEEL) { i++; continue }
+        if (prevBase != null && prevBase !in NO_FORWARD_JOIN && c !in NO_BACKWARD_JOIN) {
+            points.add(prevEnd)
+        }
+        prevBase = c
+        i++
+        while (i < chars.size && (isCombiningMark(chars[i]) || chars[i] == TATWEEL)) i++
+        prevEnd = i
+    }
+    return points
+}
+
+/**
+ * Kashida justification: lengthen a justified line to both edges by stretching
+ * letters, the way the printed muṣḥaf does, instead of widening the spaces
+ * between words (wide gaps) or centring a short line (empty margins both sides).
+ * A line too short to stretch honestly is returned untouched and stays centred.
+ */
+private fun stretchLineItems(
+    items: List<Item>,
+    fontSp: Float,
+    measurer: TextMeasurer,
+    density: Density,
+    availPx: Float,
+): List<Item> {
+    if (items.isEmpty() || availPx <= 0f) return items
+    val em = with(density) { fontSp.sp.toPx() }
+    val widths = items.map { measureItem(it, fontSp, null, measurer).width }
+    val gaps = (items.size - 1).coerceAtLeast(0)
+    val natural = widths.sum() + gaps * MIN_GAP_EM * em
+    if (natural >= availPx || natural < availPx * MIN_STRETCH_FILL) return items
+    val flat = ArrayList<Pair<Int, Int>>()
+    items.forEachIndexed { idx, item ->
+        if (item.isWord) stretchPoints(item.text).forEach { flat.add(idx to it) }
+    }
+    if (flat.isEmpty()) return items
+    // Per word, the (offset, count) pairs that stretch it, in reading order.
+    val counts = Array<MutableList<Pair<Int, Int>>?>(items.size) { null }
+    fun buildItem(idx: Int): Item {
+        val item = items[idx]
+        val ins = counts[idx] ?: return item
+        val sb = StringBuilder(item.text)
+        ins.filter { it.second > 0 }.sortedByDescending { it.first }
+            .forEach { (off, n) -> repeat(n) { sb.insert(off, TATWEEL) } }
+        return item.copy(text = sb.toString())
+    }
+    val result = items.toMutableList()
+    val wArr = widths.toMutableList()
+    var total = natural
+    // Add tatweels one at a time, round-robin over the points, re-measuring
+    // the touched word each time: a tatweel's width varies by position, so a
+    // single probe estimate under-fills some lines by up to a fifth. Stop
+    // just short of the edge; the last tatweel can overshoot slightly.
+    val perPoint = IntArray(flat.size)
+    var cursor = 0
+    var guard = 0
+    while (total < availPx - 0.005f * availPx && guard < flat.size * MAX_TATWEEL_PER_POINT) {
+        val k = cursor % flat.size
+        cursor++
+        guard++
+        if (perPoint[k] >= MAX_TATWEEL_PER_POINT) continue
+        perPoint[k]++
+        val (idx, off) = flat[k]
+        val list = counts[idx] ?: ArrayList<Pair<Int, Int>>().also { counts[idx] = it }
+        val j = list.indexOfFirst { it.first == off }
+        if (j >= 0) list[j] = off to (list[j].second + 1) else list.add(off to 1)
+        val oldW = wArr[idx]
+        result[idx] = buildItem(idx)
+        wArr[idx] = measureItem(result[idx], fontSp, null, measurer).width
+        total += wArr[idx] - oldW
+        // A tatweel that adds nothing in this font is a dead point: never try it again.
+        if (wArr[idx] <= oldW) perPoint[k] = MAX_TATWEEL_PER_POINT
+    }
+    // Trim any overshoot one tatweel at a time from the last point, so the
+    // line never needs condensing or shrinking to stay inside the page.
+    while (total > availPx) {
+        var trimmed = false
+        for (idx in items.indices.reversed()) {
+            val list = counts[idx] ?: continue
+            val j = list.indexOfLast { (_, n) -> n > 0 }
+            if (j < 0) continue
+            val (off, n) = list[j]
+            list[j] = off to (n - 1)
+            val oldW = wArr[idx]
+            result[idx] = buildItem(idx)
+            wArr[idx] = measureItem(result[idx], fontSp, null, measurer).width
+            total += wArr[idx] - oldW
+            trimmed = true
+            break
+        }
+        if (!trimmed) break
+    }
+    return result
+}
+
+/**
+ * A line may be stretched unless it ends its surah: the printed page leaves an
+ * end-of-surah line at its natural width. The next content after the line — a
+ * surah title, a basmala, or a next page opening a new surah — says so.
+ */
+private fun lineMayStretch(slots: List<Slot>, i: Int, nextFirst: MushafLayout.Run?): Boolean {
+    val nextContent = slots.drop(i + 1).firstOrNull { it !is Slot.Blank }
+    if (nextContent is Slot.Header || nextContent is Slot.Basmala) return false
+    if (nextContent == null) {
+        if (nextFirst == null) return false
+        if (nextFirst.ayah == 1 && nextFirst.from == 0) return false
+    }
+    return true
 }
 
 /**
