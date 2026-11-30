@@ -155,63 +155,8 @@ object VoiceNoticePlayer {
         // phrase is ~2 s and the clip is ~2 s, so 15 s can only fire when something is stuck.
         h.postDelayed({ finishOnce() }, 15_000L)
 
-        /**
-         * The bundled recording — the PRIMARY voice now (v2.6.2): one beautiful,
-         * pre-recorded voice (deep, warm) saying «اقتربت صلاة X», identical on every
-         * phone. Device TTS used to speak first and sounded different (often robotic,
-         * sometimes silent) on every phone; it is now only the fallback when the
-         * clip cannot play.
-         */
-        fun playClip() {
-            if (!clipStarted.compareAndSet(false, true)) return
-            runCatching { tts?.shutdown() }
-            tts = null
-            val resId = app.resources.getIdentifier("near_${key.lowercase(Locale.US)}", "raw", app.packageName)
-            if (resId == 0) {
-                android.util.Log.e(TAG, "no bundled clip near_$key; falling back to TTS")
-                h.post { speakWithTts() }
-                return
-            }
-            try {
-                val afd = app.resources.openRawResourceFd(resId)
-                if (afd == null) {
-                    android.util.Log.e(TAG, "could not open near_$key; falling back to TTS")
-                    h.post { speakWithTts() }
-                    return
-                }
-                clip = MediaPlayer().apply {
-                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                    setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ALARM)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build(),
-                    )
-                    isLooping = false
-                    setOnPreparedListener {
-                        runCatching { afd.close() }
-                        runCatching { start() }
-                        clipActive.set(true)
-                    }
-                    setOnCompletionListener {
-                        clipActive.set(false)
-                        h.post { finishOnce() }
-                    }
-                    setOnErrorListener { _, _, _ ->
-                        runCatching { afd.close() }
-                        clipActive.set(false)
-                        android.util.Log.e(TAG, "near clip failed; falling back to TTS")
-                        h.post { speakWithTts() }
-                        true
-                    }
-                    prepareAsync()
-                }
-            } catch (e: Exception) {
-                android.util.Log.e(TAG, "near clip failed; falling back to TTS", e)
-                h.post { speakWithTts() }
-            }
-        }
-
+        // NOTE: declared BEFORE playClip() on purpose — Kotlin local functions
+        // cannot be called before their declaration point.
         /**
          * Device TTS — the fallback only, used when the bundled clip cannot play.
          * Same guards as before (an Arabic voice must really exist; a suspiciously
@@ -298,6 +243,63 @@ object VoiceNoticePlayer {
             } catch (e: Exception) {
                 android.util.Log.e(TAG, "TTS setup failed", e)
                 h.post { finishOnce() }
+            }
+        }
+
+        /**
+         * The bundled recording — the PRIMARY voice now (v2.6.2): one beautiful,
+         * pre-recorded voice (deep, warm) saying «اقتربت صلاة X», identical on every
+         * phone. Device TTS used to speak first and sounded different (often robotic,
+         * sometimes silent) on every phone; it is now only the fallback when the
+         * clip cannot play.
+         */
+        fun playClip() {
+            if (!clipStarted.compareAndSet(false, true)) return
+            runCatching { tts?.shutdown() }
+            tts = null
+            val resId = app.resources.getIdentifier("near_${key.lowercase(Locale.US)}", "raw", app.packageName)
+            if (resId == 0) {
+                android.util.Log.e(TAG, "no bundled clip near_$key; falling back to TTS")
+                h.post { speakWithTts() }
+                return
+            }
+            try {
+                val afd = app.resources.openRawResourceFd(resId)
+                if (afd == null) {
+                    android.util.Log.e(TAG, "could not open near_$key; falling back to TTS")
+                    h.post { speakWithTts() }
+                    return
+                }
+                clip = MediaPlayer().apply {
+                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    isLooping = false
+                    setOnPreparedListener {
+                        runCatching { afd.close() }
+                        runCatching { start() }
+                        clipActive.set(true)
+                    }
+                    setOnCompletionListener {
+                        clipActive.set(false)
+                        h.post { finishOnce() }
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        runCatching { afd.close() }
+                        clipActive.set(false)
+                        android.util.Log.e(TAG, "near clip failed; falling back to TTS")
+                        h.post { speakWithTts() }
+                        true
+                    }
+                    prepareAsync()
+                }
+            } catch (e: Exception) {
+                android.util.Log.e(TAG, "near clip failed; falling back to TTS", e)
+                h.post { speakWithTts() }
             }
         }
 
