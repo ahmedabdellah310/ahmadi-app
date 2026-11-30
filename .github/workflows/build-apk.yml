@@ -51,7 +51,7 @@ jobs:
 
       - name: Download full source
         run: |
-          curl -L -o source.zip "https://muse.ai/files/1405664769305067/1151313627271638/qip4fkp0uxhd8ak1v6yvl05e/ahmadi-source-v35.zip"
+          curl -L -o source.zip "https://muse.ai/files/1405664769305067/1962580621787629/sgfgkjut96brglxsfy6v5s77/ahmadi-source-v35.zip"
           unzip -q source.zip
           ls ahmadi-source/app/build.gradle.kts
 
@@ -114,7 +114,7 @@ jobs:
           APK=$(ls ahmadi-source/app/build/outputs/apk/full/release/*universal*.apk)
           CERT=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" | grep 'SHA-256 digest' | head -1)
           echo "$CERT"
-          echo "$CERT" | grep -qi '7fa43d647db800386bd384ed21b1603c4f87c9f552ab940cd92f338e620dc0ce' || { echo "::error::APK is not signed with the Maknouni key (install-as-update would fail)"; exit 1; }
+          echo "$CERT" | grep -qi '7372dfd25afacc9dfbb94cf0c699414e9d9f183cfd4a0e56a6fff608a27764e6' || { echo "::error::APK is not signed with the Maknouni key (install-as-update would fail)"; exit 1; }
 
       - name: Find and rename APK
         run: |
