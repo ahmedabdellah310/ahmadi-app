@@ -38,6 +38,13 @@ data class Post(
     /** Raw date string as the server sent it (ISO-8601 expected); may be blank. */
     val createdAtRaw: String,
     val media: List<PostMedia> = emptyList(),
+    /**
+     * Engagement counts, enriched by the posts site (/api/posts adds
+     * like_count / comment_count). optInt with a 0 default, so a post
+     * from an older response without the fields still parses.
+     */
+    val likeCount: Int = 0,
+    val commentCount: Int = 0,
 )
 
 private const val CACHE_PREFS = "ahmadi_posts_cache"
@@ -117,6 +124,8 @@ private fun parsePost(obj: JSONObject): Post? {
         body = body,
         createdAtRaw = createdAt,
         media = parseMedia(obj),
+        likeCount = if (obj.has("like_count")) obj.optInt("like_count") else obj.optInt("likes", 0),
+        commentCount = if (obj.has("comment_count")) obj.optInt("comment_count") else obj.optInt("comments", 0),
     )
 }
 

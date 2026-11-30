@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,17 +29,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Favorite
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
@@ -60,6 +68,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -83,9 +92,13 @@ import io.github.sammynashed.emran.data.posts.Post
 import io.github.sammynashed.emran.data.posts.PostMedia
 import io.github.sammynashed.emran.data.posts.PostMediaKind
 import io.github.sammynashed.emran.data.posts.PostsAudioPlayer
+import io.github.sammynashed.emran.data.posts.PostsConfig
+import io.github.sammynashed.emran.data.posts.PostsEngageApi
+import io.github.sammynashed.emran.data.posts.PostsEngageApi.PostComment
 import io.github.sammynashed.emran.data.posts.PostsUnread
 import io.github.sammynashed.emran.data.posts.fetchPosts
 import io.github.sammynashed.emran.data.posts.readCachedPosts
+import io.github.sammynashed.emran.data.update.ForcedUpdate
 import io.github.sammynashed.emran.ui.design.GlassButton
 import io.github.sammynashed.emran.ui.design.GlassPanel
 import io.github.sammynashed.emran.ui.design.LocalSky
@@ -100,6 +113,9 @@ import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+/** The gold of the «جديد» pill (FineTuneScreen) — the liked heart and the «مثبّت» badge use it. */
+private val EngageGold = Color(0xFFC9A227)
 
 /**
  * Posts page — what Ahmed publishes on the posts site, shown inside the
@@ -130,6 +146,75 @@ fun PostsScreen(onBack: () -> Unit) {
     var showingCache by remember { mutableStateOf(false) }
     var audioTick by remember { mutableIntStateOf(0) }
 
+    // ---- Engagement (likes / comments / share) ----
+    // The anonymous device id (a UUID stored once in SharedPreferences).
+    val deviceId = remember { PostsEngageApi.getDeviceId(context) }
+    // Posts this device liked (one Supabase query for the whole list).
+    var likedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Taps in flight, so a double-tap cannot race the toggle.
+    var likeBusyIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Optimistic count bumps, applied the moment a tap lands so the number
+    // moves at once. They are cleared on every successful fetch, because
+    // the fresh server counts are authoritative and already include the
+    // tap by then (the like/comment call finished before the fetch).
+    var likeDelta by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var commentDelta by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    // The post whose comments sheet is open, or null.
+    var commentsPost by remember { mutableStateOf<Post?>(null) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    fun toggleLike(post: Post) {
+        val id = post.id
+        if (id in likeBusyIds) return
+        val wasLiked = id in likedIds
+        likedIds = if (wasLiked) likedIds - id else likedIds + id
+        likeDelta = likeDelta + (id to ((likeDelta[id] ?: 0) + if (wasLiked) -1 else 1))
+        likeBusyIds = likeBusyIds + id
+        scope.launch {
+            try {
+                if (wasLiked) PostsEngageApi.unlikePost(id, deviceId)
+                else PostsEngageApi.likePost(id, deviceId)
+            } catch (e: Exception) {
+                // The network call failed: revert the optimistic tap, so
+                // the heart and the count go back to the true state.
+                likedIds = if (wasLiked) likedIds + id else likedIds - id
+                likeDelta = likeDelta + (id to ((likeDelta[id] ?: 0) + if (wasLiked) 1 else -1))
+            } finally {
+                likeBusyIds = likeBusyIds - id
+            }
+        }
+    }
+
+    fun sharePost(post: Post) {
+        scope.launch {
+            // The latest-version link is fetched LIVE at share time, never
+            // hardcoded; a failed fetch falls back to the updates site.
+            val apkUrl = PostsEngageApi.fetchLatestApkUrl()
+            val postLink = "${PostsConfig.POSTS_SITE_URL}/#post-${post.id}"
+            val appLine = if (apkUrl != null) {
+                if (ar) "حمّل تطبيق الأحمدي — آخر إصدار: $apkUrl"
+                else "Get Alahmady — latest version: $apkUrl"
+            } else {
+                if (ar) "حمّل تطبيق الأحمدي: ${ForcedUpdate.BASE_URL}"
+                else "Get Alahmady: ${ForcedUpdate.BASE_URL}"
+            }
+            val text = buildString {
+                if (post.title.isNotBlank()) appendLine(post.title)
+                appendLine(postLink)
+                append(appLine)
+            }
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            runCatching {
+                context.startActivity(
+                    Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+
     fun load(refresh: Boolean) {
         scope.launch {
             if (refresh) isRefreshing = true else if (posts == null) isLoading = true
@@ -138,6 +223,14 @@ fun PostsScreen(onBack: () -> Unit) {
                 posts = fresh
                 loadError = false
                 showingCache = false
+                // Fresh server counts are authoritative: drop the
+                // optimistic bumps, and re-read which posts this device
+                // liked (one query for the whole list).
+                likeDelta = emptyMap()
+                commentDelta = emptyMap()
+                runCatching {
+                    likedIds = PostsEngageApi.fetchLikedPostIds(deviceId, fresh.map { it.id })
+                }
                 // The page is open, so everything on it is now read: the
                 // «جديد» badge in Settings clears.
                 PostsUnread.markSeen(context, fresh.firstOrNull()?.id)
@@ -175,6 +268,9 @@ fun PostsScreen(onBack: () -> Unit) {
             delay(15_000)
             runCatching { fetchPosts(context) }.onSuccess { fresh ->
                 if (fresh != postsSnapshot) posts = fresh
+                // Fresh server counts are authoritative (see load()).
+                likeDelta = emptyMap()
+                commentDelta = emptyMap()
                 PostsUnread.markSeen(context, fresh.firstOrNull()?.id)
             }
         }
@@ -233,10 +329,38 @@ fun PostsScreen(onBack: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(Space.sm),
                     ) {
                         items(posts!!, key = { it.id }) { post ->
-                            PostCard(post, ar, audioTick, onAudioChange = { audioTick++ })
+                            PostCard(
+                                post = post,
+                                ar = ar,
+                                audioTick = audioTick,
+                                onAudioChange = { audioTick++ },
+                                liked = post.id in likedIds,
+                                likeCount = (post.likeCount + (likeDelta[post.id] ?: 0)).coerceAtLeast(0),
+                                commentCount = (post.commentCount + (commentDelta[post.id] ?: 0)).coerceAtLeast(0),
+                                onLikeClick = { toggleLike(post) },
+                                onCommentsClick = { commentsPost = post },
+                                onShareClick = { sharePost(post) },
+                            )
                         }
                     }
                 }
+            }
+        }
+        // ---- Comments sheet: the same ModalBottomSheet pattern as the
+        // long-press sheet in HelpChatScreen. ----
+        commentsPost?.let { target ->
+            ModalBottomSheet(
+                onDismissRequest = { commentsPost = null },
+                sheetState = sheetState,
+            ) {
+                CommentsSheet(
+                    post = target,
+                    ar = ar,
+                    deviceId = deviceId,
+                    onCommentPosted = {
+                        commentDelta = commentDelta + (target.id to ((commentDelta[target.id] ?: 0) + 1))
+                    },
+                )
             }
         }
     }
@@ -258,6 +382,14 @@ private fun formatPostDate(raw: String, ar: Boolean): String {
     return text.map { eastern[it] ?: it }.joinToString("")
 }
 
+/** A count in Eastern Arabic numerals when the UI is Arabic (like the dates above). */
+private fun formatCount(count: Int, ar: Boolean): String {
+    val text = count.toString()
+    if (!ar) return text
+    val eastern = mapOf('0' to '٠', '1' to '١', '2' to '٢', '3' to '٣', '4' to '٤', '5' to '٥', '6' to '٦', '7' to '٧', '8' to '٨', '9' to '٩')
+    return text.map { eastern[it] ?: it }.joinToString("")
+}
+
 private fun mmss(totalSec: Int, ar: Boolean): String {
     val m = (totalSec / 60).coerceAtLeast(0)
     val s = (totalSec % 60).coerceAtLeast(0)
@@ -268,7 +400,18 @@ private fun mmss(totalSec: Int, ar: Boolean): String {
 }
 
 @Composable
-private fun PostCard(post: Post, ar: Boolean, audioTick: Int, onAudioChange: () -> Unit) {
+private fun PostCard(
+    post: Post,
+    ar: Boolean,
+    audioTick: Int,
+    onAudioChange: () -> Unit,
+    liked: Boolean,
+    likeCount: Int,
+    commentCount: Int,
+    onLikeClick: () -> Unit,
+    onCommentsClick: () -> Unit,
+    onShareClick: () -> Unit,
+) {
     val sky = LocalSky.current
     GlassPanel(Modifier.fillMaxWidth(), cornerRadius = Radius.row, lens = false) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
@@ -293,6 +436,57 @@ private fun PostCard(post: Post, ar: Boolean, audioTick: Int, onAudioChange: () 
                     PostMediaKind.LINK -> PostLink(media.url, ar)
                 }
             }
+            // Engagement row: like (heart + count), comments (count, opens
+            // the sheet), share. SVG line icons only, no emoji.
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                EngagementButton(
+                    icon = if (liked) Icons.Filled.Favorite else Icons.Outlined.Favorite,
+                    label = formatCount(likeCount, ar),
+                    tint = if (liked) EngageGold else sky.inkSoft,
+                    contentDescription = if (ar) "إعجاب" else "Like",
+                    onClick = onLikeClick,
+                )
+                Spacer(Modifier.width(8.dp))
+                EngagementButton(
+                    icon = Icons.Outlined.ChatBubbleOutline,
+                    label = formatCount(commentCount, ar),
+                    tint = sky.inkSoft,
+                    contentDescription = if (ar) "التعليقات" else "Comments",
+                    onClick = onCommentsClick,
+                )
+                Spacer(Modifier.weight(1f))
+                EngagementButton(
+                    icon = Icons.Outlined.Share,
+                    label = null,
+                    tint = sky.inkSoft,
+                    contentDescription = if (ar) "مشاركة" else "Share",
+                    onClick = onShareClick,
+                )
+            }
+        }
+    }
+}
+
+/** One engagement action: an SVG line icon and an optional count. */
+@Composable
+private fun EngagementButton(
+    icon: ImageVector,
+    label: String?,
+    tint: Color,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.clip(RoundedCornerShape(10.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(22.dp))
+        if (label != null) {
+            Spacer(Modifier.width(6.dp))
+            Text(label, color = tint, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -678,5 +872,183 @@ private fun PostLink(url: String, ar: Boolean) {
         Icon(Icons.Filled.OpenInNew, contentDescription = null, tint = sky.ink, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         Text(if (ar) "فتح الرابط" else "Open link", color = sky.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+/**
+ * The comments bottom sheet for one post: the list, then the input at
+ * the bottom. The list comes from Supabase ordered pinned-first, then
+ * oldest-first (see PostsEngageApi.fetchComments) — the app only
+ * DISPLAYS the pinned comment first; pinning itself happens on the
+ * website /admin, there is no admin UI in the app.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CommentsSheet(
+    post: Post,
+    ar: Boolean,
+    deviceId: String,
+    onCommentPosted: () -> Unit,
+) {
+    val context = LocalContext.current
+    val sky = LocalSky.current
+    val scope = rememberCoroutineScope()
+
+    var comments by remember(post.id) { mutableStateOf<List<PostComment>?>(null) }
+    var loading by remember(post.id) { mutableStateOf(true) }
+    var loadFailed by remember(post.id) { mutableStateOf(false) }
+    // The author name is asked once and remembered in SharedPreferences;
+    // it is prefilled here and can still be changed.
+    var author by remember(post.id) { mutableStateOf(PostsEngageApi.getAuthorName(context)) }
+    var body by remember(post.id) { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var sendFailed by remember { mutableStateOf(false) }
+
+    fun loadComments() {
+        scope.launch {
+            loading = true
+            loadFailed = false
+            runCatching { PostsEngageApi.fetchComments(post.id) }
+                .onSuccess { comments = it; loading = false }
+                .onFailure { loading = false; loadFailed = true }
+        }
+    }
+
+    LaunchedEffect(post.id) { loadComments() }
+
+    fun sendComment() {
+        val text = body.trim()
+        if (text.isEmpty() || sending) return
+        val name = author.trim().ifBlank { if (ar) "زائر" else "Guest" }
+        sending = true
+        sendFailed = false
+        scope.launch {
+            runCatching {
+                if (author.trim().isNotBlank()) PostsEngageApi.saveAuthorName(context, author.trim())
+                PostsEngageApi.insertComment(post.id, name, text, deviceId)
+            }.onSuccess {
+                body = ""
+                sending = false
+                onCommentPosted()
+                loadComments()
+            }.onFailure {
+                sending = false
+                sendFailed = true
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxWidth().fillMaxHeight(0.85f)
+            .padding(horizontal = 16.dp).padding(bottom = 16.dp),
+    ) {
+        Text(
+            if (ar) "التعليقات" else "Comments",
+            color = sky.ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+        )
+        if (post.title.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(post.title, color = sky.inkSoft, fontSize = 13.sp)
+        }
+        Spacer(Modifier.height(8.dp))
+        when {
+            loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = sky.ink)
+            }
+            loadFailed -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(if (ar) "تعذّر تحميل التعليقات" else "Couldn't load the comments", color = sky.ink, fontSize = 15.sp)
+                    Spacer(Modifier.height(12.dp))
+                    GlassButton(if (ar) "إعادة المحاولة" else "Retry", { loadComments() }, true)
+                }
+            }
+            comments.isNullOrEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                    if (ar) "لا توجد تعليقات بعد — كن أول من يعلّق" else "No comments yet — be the first to comment",
+                    color = sky.inkSoft, fontSize = 14.sp,
+                )
+            }
+            else -> LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                items(comments!!, key = { it.id.ifBlank { it.body.hashCode().toString() } }) { comment ->
+                    CommentRow(comment, ar)
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = author,
+            onValueChange = { author = it.take(50) },
+            label = { Text(if (ar) "الاسم" else "Name") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = body,
+            onValueChange = { body = it.take(500) },
+            label = { Text(if (ar) "اكتب تعليقاً…" else "Write a comment…") },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 2,
+            maxLines = 4,
+            supportingText = {
+                Text(
+                    "${formatCount(body.length, ar)} / ${formatCount(500, ar)}",
+                    color = sky.inkSoft, fontSize = 11.sp,
+                )
+            },
+        )
+        if (sendFailed) {
+            Text(
+                if (ar) "تعذّر إرسال التعليق — حاول مجدداً" else "Couldn't send the comment — try again",
+                color = Color(0xFFE5484D), fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            GlassButton(
+                if (sending) {
+                    if (ar) "جارٍ الإرسال…" else "Sending…"
+                } else {
+                    if (ar) "إرسال" else "Send"
+                },
+                onClick = { sendComment() },
+                filled = true,
+            )
+        }
+    }
+}
+
+/** One comment: author + body + relative date, with a gold «مثبّت» badge when pinned. */
+@Composable
+private fun CommentRow(comment: PostComment, ar: Boolean) {
+    val sky = LocalSky.current
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                comment.authorName.ifBlank { if (ar) "زائر" else "Guest" },
+                color = sky.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+            )
+            if (comment.pinned) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (ar) "مثبّت" else "Pinned",
+                    color = Color(0xFF14171C), fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.background(EngageGold, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            val date = formatPostDate(comment.createdAtRaw, ar)
+            if (date.isNotBlank()) {
+                Text(date, color = sky.inkSoft, fontSize = 11.sp)
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(comment.body, color = sky.ink, fontSize = 14.sp)
     }
 }
