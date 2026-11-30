@@ -51,7 +51,7 @@ jobs:
 
       - name: Download full source
         run: |
-          curl -L -o source.zip "https://github.com/ahmedabdellah310/ahmadi-releases/releases/download/source-v37/ahmadi-source-v37.zip"
+          curl -L -o source.zip "https://github.com/ahmedabdellah310/ahmadi-releases/releases/download/source-v38/ahmadi-source-v38.zip"
           unzip -q source.zip
           ls ahmadi-source/app/build.gradle.kts
 
@@ -99,8 +99,8 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          BUILD_VERSION_NAME: "2.6.1"
-          BUILD_VERSION_CODE: "37"
+          BUILD_VERSION_NAME: "2.6.2"
+          BUILD_VERSION_CODE: "38"
 
       - name: Build universal release APK
         run: |
@@ -121,20 +121,20 @@ jobs:
           APK=$(ls ahmadi-source/app/build/outputs/apk/full/release/*universal*.apk)
           echo "APK=$APK"
           test -n "$APK" || { echo "::error::No APK produced"; exit 1; }
-          cp "$APK" alahmady-v2.6.1.apk
-          ls -la alahmady-v2.6.1.apk
+          cp "$APK" alahmady-v2.6.2.apk
+          ls -la alahmady-v2.6.2.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: alahmady-v2.6.1
-          path: alahmady-v2.6.1.apk
+          name: alahmady-v2.6.2
+          path: alahmady-v2.6.2.apk
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create v2.6.1 --title "Alahmady v2.6.1 (versionCode 37)" \
-            --notes "إصلاح مشغل الفيديو في المنشورات (كان واقف على التحميل)، وإصلاح الفراغات في كل صفحات المصحف بالكشيدة." \
-            alahmady-v2.6.1.apk
-          gh release upload v2.6.1 alahmady-v2.6.1.apk --clobber
+          gh release create v2.6.2 --title "Alahmady v2.6.2 (versionCode 38)" \
+            --notes "إصلاح الراديو برابط إذاعة القاهرة الجديد، وتشغيل فيديوهات المنشورات داخل المشغل بالتحميل، وتوقيت الشات 12 ساعة، وصوت منبه اقتراب الصلاة." \
+            alahmady-v2.6.2.apk
+          gh release upload v2.6.2 alahmady-v2.6.2.apk --clobber
