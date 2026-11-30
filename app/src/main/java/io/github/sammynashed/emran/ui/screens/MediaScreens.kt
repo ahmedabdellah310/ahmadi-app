@@ -127,8 +127,10 @@ fun RadioScreen(lang: String, onBack: () -> Unit) {
         if (raw == null) { note = if (ar) "تحتاج إنترنت لأول تحميل للقائمة" else "Needs internet the first time"; radios = emptyList(); return }
         val a = JSONObject(raw).getJSONArray("radios")
         val api = (0 until a.length()).map { Radio(a.getJSONObject(it).getString("name"), a.getJSONObject(it).getString("url")) }.filter { it.url.startsWith("https") }
-        // إذاعة القرآن الكريم بالقاهرة — not in the mp3quran.net list, so it is pinned first (live stream verified 2026-11-30).
-        val cairo = Radio("إذاعة القرآن الكريم بالقاهرة", "https://stream.radiojar.com/8s5u5tpdtwzuv")
+        // إذاعة القرآن الكريم بالقاهرة — not in the mp3quran.net list, so it is pinned first.
+        // The old stream.radiojar.com URL died (404 since ~2026-11-30); this xecod mirror
+        // is the same station (Holy Quran Radio Cairo, MP3 32kbps, HTTPS — verified 2026-11-30).
+        val cairo = Radio("إذاعة القرآن الكريم بالقاهرة", "https://radio.xecod.com/station/quran-cairo")
         radios = listOf(cairo) + api.filter { it.url != cairo.url }
     }
     androidx.compose.runtime.LaunchedEffect(Unit) { load(false) }

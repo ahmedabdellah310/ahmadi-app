@@ -16,7 +16,11 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Speaks "اقتربت صلاة X" out loud, with a bundled recording as a guaranteed fallback.
+ * Speaks "اقتربت صلاة X" out loud from a bundled recording; device TTS is only the fallback.
+ *
+ * v2.6.2: the clip plays FIRST. One beautiful pre-recorded voice (deep, warm) says the
+ * phrase, identical on every phone. Before, device TTS spoke first and sounded different
+ * on every phone — often robotic, sometimes silent — which is why the notice sounded bad.
  *
  * Why this exists as its own player (v2.3.23): the old code did the whole thing inside
  * [PrayerAlarmReceiver.onReceive] with only a `goAsync()` + a main-thread [Handler] behind it.
@@ -32,8 +36,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    [VoiceNoticeService], a foreground service — the same pattern as the adhan.
  * 2. Silent TTS failures. The old code ignored the return value of `speak()` (ERROR = the
  *    engine refused), and its `onError` just finished quietly instead of falling back to the
- *    clip. Now every failure — init error, `speak()` ERROR, `onError`, no `onStart` within
- *    3 s — plays the bundled `res/raw/near_<prayer>.ogg` clip instead.
+ *    clip. TTS is now only the fallback when the clip cannot play, and every TTS failure —
+ *    init error, `speak()` ERROR, `onError`, no `onStart` within 3 s — ends the run
+ *    (the clip was already tried, so there is nothing left to fall back to).
  * 3. "Arabic available" that is not. `setLanguage(Locale("ar"))` can return SUCCESS on phones
  *    with no Arabic voice data installed; the engine then calls `onDone` having spoken
  *    nothing. Now the installed voices are checked for an `ar` voice, and an utterance that
@@ -43,8 +48,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    stream: silent mode, vibrate, Do Not Disturb or a zero notification volume swallow it.
  *    The notice is an alarm-like alert, so — like the adhan — it now uses `USAGE_ALARM`.
  *
- * The fallback chain is total: TTS → bundled clip → give up (logged). No path ends in
- * silence without the clip having been attempted, and `onFinished` fires exactly once.
+ * The fallback chain is total: bundled clip → device TTS → give up (logged). No path ends in
+ * silence without the clip having been attempted first, and `onFinished` fires exactly once.
  */
 object VoiceNoticePlayer {
 
@@ -94,6 +99,10 @@ object VoiceNoticePlayer {
         var speakStartedAt = 0L
         var speakStarted = false
         val clipStarted = AtomicBoolean(false)
+        /** True while the bundled clip is actually sounding; guards the TTS fallback from speaking over it. */
+        val clipActive = AtomicBoolean(false)
+        /** The TTS fallback runs at most once per notice. */
+        val ttsTried = AtomicBoolean(false)
         val finished = AtomicBoolean(false)
 
         fun finishOnce() {
@@ -146,22 +155,28 @@ object VoiceNoticePlayer {
         // phrase is ~2 s and the clip is ~2 s, so 15 s can only fire when something is stuck.
         h.postDelayed({ finishOnce() }, 15_000L)
 
-        /** The bundled recording. The last resort: if this cannot play either, the run just ends (logged). */
+        /**
+         * The bundled recording — the PRIMARY voice now (v2.6.2): one beautiful,
+         * pre-recorded voice (deep, warm) saying «اقتربت صلاة X», identical on every
+         * phone. Device TTS used to speak first and sounded different (often robotic,
+         * sometimes silent) on every phone; it is now only the fallback when the
+         * clip cannot play.
+         */
         fun playClip() {
             if (!clipStarted.compareAndSet(false, true)) return
             runCatching { tts?.shutdown() }
             tts = null
             val resId = app.resources.getIdentifier("near_${key.lowercase(Locale.US)}", "raw", app.packageName)
             if (resId == 0) {
-                android.util.Log.e(TAG, "no bundled clip near_$key; nothing left to play")
-                h.post { finishOnce() }
+                android.util.Log.e(TAG, "no bundled clip near_$key; falling back to TTS")
+                h.post { speakWithTts() }
                 return
             }
             try {
                 val afd = app.resources.openRawResourceFd(resId)
                 if (afd == null) {
-                    android.util.Log.e(TAG, "could not open near_$key")
-                    h.post { finishOnce() }
+                    android.util.Log.e(TAG, "could not open near_$key; falling back to TTS")
+                    h.post { speakWithTts() }
                     return
                 }
                 clip = MediaPlayer().apply {
@@ -176,103 +191,117 @@ object VoiceNoticePlayer {
                     setOnPreparedListener {
                         runCatching { afd.close() }
                         runCatching { start() }
+                        clipActive.set(true)
                     }
-                    setOnCompletionListener { h.post { finishOnce() } }
+                    setOnCompletionListener {
+                        clipActive.set(false)
+                        h.post { finishOnce() }
+                    }
                     setOnErrorListener { _, _, _ ->
                         runCatching { afd.close() }
-                        android.util.Log.e(TAG, "near clip failed")
-                        h.post { finishOnce() }
+                        clipActive.set(false)
+                        android.util.Log.e(TAG, "near clip failed; falling back to TTS")
+                        h.post { speakWithTts() }
                         true
                     }
                     prepareAsync()
                 }
             } catch (e: Exception) {
-                android.util.Log.e(TAG, "near clip failed", e)
+                android.util.Log.e(TAG, "near clip failed; falling back to TTS", e)
+                h.post { speakWithTts() }
+            }
+        }
+
+        /**
+         * Device TTS — the fallback only, used when the bundled clip cannot play.
+         * Same guards as before (an Arabic voice must really exist; a suspiciously
+         * fast "finish" counts as silence). If TTS fails too, the run ends — the
+         * clip was already tried, so there is nothing left to fall back to.
+         */
+        fun speakWithTts() {
+            if (!ttsTried.compareAndSet(false, true)) return
+            if (finished.get()) return
+            try {
+                tts = TextToSpeech(app) { status ->
+                    if (finished.get()) return@TextToSpeech
+                    val t = tts
+                    if (clipActive.get()) {
+                        // The clip is sounding after all: never speak over it.
+                        runCatching { t?.shutdown() }
+                        return@TextToSpeech
+                    }
+                    if (status != TextToSpeech.SUCCESS || t == null) {
+                        android.util.Log.w(TAG, "TTS init failed ($status); nothing left to play")
+                        finishOnce()
+                        return@TextToSpeech
+                    }
+                    if (t.isLanguageAvailable(Locale("ar")) < 0) {
+                        android.util.Log.w(TAG, "no Arabic TTS data; nothing left to play")
+                        finishOnce()
+                        return@TextToSpeech
+                    }
+                    val langResult = t.setLanguage(Locale("ar"))
+                    if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                        langResult == TextToSpeech.LANG_NOT_SUPPORTED
+                    ) {
+                        android.util.Log.w(TAG, "Arabic TTS not supported ($langResult); nothing left to play")
+                        finishOnce()
+                        return@TextToSpeech
+                    }
+                    // setLanguage can still claim success with no Arabic voice installed; the engine
+                    // then "speaks" nothing and calls onDone. Check the installed voices for real.
+                    val voices = runCatching { t.voices }.getOrNull()
+                    if (voices != null && voices.isNotEmpty() && voices.none { it.locale?.language == "ar" }) {
+                        android.util.Log.w(TAG, "no Arabic voice installed; nothing left to play")
+                        finishOnce()
+                        return@TextToSpeech
+                    }
+                    t.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(id: String?) {
+                            speakStarted = true
+                            speakStartedAt = SystemClock.elapsedRealtime()
+                        }
+
+                        override fun onError(id: String?) {
+                            if (clipActive.get()) return // the clip owns the finish
+                            android.util.Log.w(TAG, "TTS error; nothing left to play")
+                            h.post { finishOnce() }
+                        }
+
+                        override fun onDone(id: String?) {
+                            if (clipActive.get()) return // the clip owns the finish
+                            // A ~2 s phrase that "finishes" in under half a second produced no audio.
+                            val took = if (speakStarted) SystemClock.elapsedRealtime() - speakStartedAt else 0L
+                            if (!speakStarted || took < 500L) {
+                                android.util.Log.w(TAG, "TTS finished silently (${took}ms); nothing left to play")
+                                h.post { finishOnce() }
+                            } else {
+                                h.post { finishOnce() }
+                            }
+                        }
+                    })
+                    val speakResult = t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "near")
+                    if (speakResult == TextToSpeech.ERROR) {
+                        android.util.Log.w(TAG, "speak() refused; nothing left to play")
+                        finishOnce()
+                        return@TextToSpeech
+                    }
+                    // The engine accepted the text but never starts (stuck engine): don't hang.
+                    h.postDelayed({ if (!speakStarted && !finished.get()) finishOnce() }, 3_000L)
+                }
+            } catch (e: Exception) {
+                android.util.Log.e(TAG, "TTS setup failed", e)
                 h.post { finishOnce() }
             }
         }
 
-        // TTS is bound over IPC and its onInit can be slow (cold engine, dozing phone). If it has
-        // not arrived in 4 s, do not wait for the 15 s watchdog in silence: play the clip.
-        h.postDelayed({ if (!finished.get()) playClip() }, 4_000L)
-
-        try {
-            tts = TextToSpeech(app) { status ->
-                if (finished.get()) return@TextToSpeech
-                val t = tts
-                if (clipStarted.get()) {
-                    // The 4 s init timeout already gave up and started the clip: never speak over it.
-                    runCatching { t?.shutdown() }
-                    return@TextToSpeech
-                }
-                if (status != TextToSpeech.SUCCESS || t == null) {
-                    android.util.Log.w(TAG, "TTS init failed ($status); falling back to the clip")
-                    playClip()
-                    return@TextToSpeech
-                }
-                if (t.isLanguageAvailable(Locale("ar")) < 0) {
-                    android.util.Log.w(TAG, "no Arabic TTS data; falling back to the clip")
-                    playClip()
-                    return@TextToSpeech
-                }
-                val langResult = t.setLanguage(Locale("ar"))
-                if (langResult == TextToSpeech.LANG_MISSING_DATA ||
-                    langResult == TextToSpeech.LANG_NOT_SUPPORTED
-                ) {
-                    android.util.Log.w(TAG, "Arabic TTS not supported ($langResult); falling back to the clip")
-                    playClip()
-                    return@TextToSpeech
-                }
-                // setLanguage can still claim success with no Arabic voice installed; the engine
-                // then "speaks" nothing and calls onDone. Check the installed voices for real.
-                val voices = runCatching { t.voices }.getOrNull()
-                if (voices != null && voices.isNotEmpty() && voices.none { it.locale?.language == "ar" }) {
-                    android.util.Log.w(TAG, "no Arabic voice installed; falling back to the clip")
-                    playClip()
-                    return@TextToSpeech
-                }
-                t.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build(),
-                )
-                t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) {
-                        speakStarted = true
-                        speakStartedAt = SystemClock.elapsedRealtime()
-                    }
-
-                    override fun onError(id: String?) {
-                        if (clipStarted.get()) return // the clip already owns the finish
-                        android.util.Log.w(TAG, "TTS error; falling back to the clip")
-                        h.post { playClip() }
-                    }
-
-                    override fun onDone(id: String?) {
-                        if (clipStarted.get()) return // the clip already owns the finish
-                        // A ~2 s phrase that "finishes" in under half a second produced no audio.
-                        val took = if (speakStarted) SystemClock.elapsedRealtime() - speakStartedAt else 0L
-                        if (!speakStarted || took < 500L) {
-                            android.util.Log.w(TAG, "TTS finished silently (${took}ms); falling back to the clip")
-                            h.post { playClip() }
-                        } else {
-                            h.post { finishOnce() }
-                        }
-                    }
-                })
-                val speakResult = t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "near")
-                if (speakResult == TextToSpeech.ERROR) {
-                    android.util.Log.w(TAG, "speak() refused; falling back to the clip")
-                    playClip()
-                    return@TextToSpeech
-                }
-                // The engine accepted the text but never starts (stuck engine): fall back, don't hang.
-                h.postDelayed({ if (!speakStarted && !finished.get()) playClip() }, 3_000L)
-            }
-        } catch (e: Exception) {
-            android.util.Log.e(TAG, "TTS setup failed; falling back to the clip", e)
-            h.post { playClip() }
-        }
+        // The bundled clip speaks first; device TTS only if the clip cannot play.
+        playClip()
     }
 }

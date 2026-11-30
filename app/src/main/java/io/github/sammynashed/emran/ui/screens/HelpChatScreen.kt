@@ -1015,7 +1015,7 @@ private fun MessageRow(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            formatTime(msg.createdAt),
+                            formatTime(msg.createdAt, ar),
                             color = (if (isMine) HelpGoldDark else sky.inkSoft)
                                 .copy(alpha = 0.7f),
                             fontSize = 11.sp,
@@ -1203,8 +1203,10 @@ private fun formatDuration(totalSeconds: Int): String {
     return "%d:%02d".format(m, s)
 }
 
-private fun formatTime(millis: Long): String {
-    return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(millis))
+private fun formatTime(millis: Long, ar: Boolean): String {
+    // 12-hour clock, not 24: «٠٤:٣٢ م» in Arabic, «04:32 PM» in English.
+    val locale = if (ar) Locale("ar") else Locale.ENGLISH
+    return SimpleDateFormat("hh:mm a", locale).format(Date(millis))
 }
 
 /**

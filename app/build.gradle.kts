@@ -179,6 +179,10 @@ dependencies {
   implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
+  // v2.6.2: post videos download-then-play fallback — ExoPlayer streaming stalls on some
+  // networks, so a failed stream downloads the file with OkHttp (browser UA, resume) and
+  // plays it from the app cache. (OkHttp is also Coil's transitive dependency.)
+  implementation(libs.okhttp)
   // Coil only ever loads local content:// profile pictures -- no network needed.
   implementation(libs.coil.compose)
   implementation(libs.moshi.kotlin)

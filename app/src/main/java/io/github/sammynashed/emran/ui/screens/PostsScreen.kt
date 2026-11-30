@@ -41,6 +41,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -111,8 +112,17 @@ import io.github.sammynashed.emran.ui.design.Radius
 import io.github.sammynashed.emran.ui.design.ScreenHeader
 import io.github.sammynashed.emran.ui.design.Space
 import io.github.sammynashed.emran.ui.localization.LocalAppLanguage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
@@ -632,12 +642,25 @@ private fun downloadPostMedia(context: android.content.Context, url: String, ar:
     }
 }
 
+/** The UA both the video stream and the download fallback use: some CDNs/edge filters stall or
+ * challenge the default ExoPlayer UA, leaving the player buffering forever. */
+private const val POST_VIDEO_UA = "Mozilla/5.0 (Linux; Android 14; Moto G35 5G) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
 /** Inline video player (Media3 ExoPlayer + PlayerView, the standard
  * rendering path: PlayerView owns its SurfaceView, so frames show
  * reliably where the hand-rolled TextureView stayed black on some
  * phones). Created only on first tap, so a long list costs nothing
- * until a video is played. If playback fails, the video can still be
- * opened in the external browser.
+ * until a video is played.
+ *
+ * v2.6.2 — stream first, download-then-play on failure: the v2.6.1 streaming fix (browser UA
+ * + cross-protocol redirects) still left the player on «تعذّر تشغيل الفيديو» on Ahmed's phone,
+ * while the same file plays in Chrome on the same phone and the file/host are proven healthy
+ * (faststart moov, clean ffmpeg decode, Cloudinary answers 206) — the streaming path itself
+ * fails on that network. So on ANY stream error or a 15 s stall, the player downloads the
+ * whole file with OkHttp (browser UA, resume from a partial file) into the app cache, showing
+ * a «جارٍ تحميل الفيديو… ٪» progress indicator, then plays the local file with the same
+ * ExoPlayer. There is NO browser exit any more: «فتح في المتصفح» is gone for good; if the
+ * download itself fails, only a retry button shows (it resumes the download).
  *
  * The look and behaviour follow Maknouni's VideoPlayer: a rounded black
  * container, a big blue circular centre play button with a glow, an
@@ -648,17 +671,124 @@ private fun downloadPostMedia(context: android.content.Context, url: String, ar:
 private fun PostVideo(url: String, ar: Boolean) {
     val context = LocalContext.current
     val sky = LocalSky.current
+    val scope = rememberCoroutineScope()
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var progressTick by remember { mutableIntStateOf(0) }
-    var failed by remember { mutableStateOf(false) }
+    // Download fallback (v2.6.2): the whole file, fetched with OkHttp and played from cache.
+    var downloading by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableFloatStateOf(0f) }
+    var downloadFailed by remember { mutableStateOf(false) }
+    var downloadAttempted by remember { mutableStateOf(false) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
     var showControls by remember { mutableStateOf(true) }
     var fullscreen by remember { mutableStateOf(false) }
     DisposableEffect(player) {
-        onDispose { player?.release() }
+        onDispose { downloadJob?.cancel(); player?.release() }
     }
     val current = player
+
+    /** The cached copy of this video (one file per URL, in the app cache). */
+    fun downloadFile(): File {
+        val dir = File(context.cacheDir, "post-videos").apply { mkdirs() }
+        return File(dir, "video-${kotlin.math.abs(url.hashCode())}.mp4")
+    }
+
+    /** Switches the existing player to the downloaded file and plays it. */
+    fun playLocalFile(file: File) {
+        val p = player ?: return
+        p.stop()
+        p.clearMediaItems()
+        p.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+        p.prepare()
+        p.play()
+        isPlaying = true
+        isLoading = true
+        showControls = true
+    }
+
+    /**
+     * Downloads the whole video with OkHttp (browser UA, follows redirects, resumes a partial
+     * file with a Range request) and plays it from the cache. A 416 means the cached file is
+     * already complete, so it plays at once; a 200 to a Range request means the server ignored
+     * the range, so the file is fetched from zero.
+     */
+    fun startDownload() {
+        if (downloading) return
+        downloadAttempted = true
+        downloadFailed = false
+        downloading = true
+        downloadProgress = 0f
+        isLoading = false
+        isPlaying = false
+        downloadJob = scope.launch(Dispatchers.IO) {
+            val file = downloadFile()
+            try {
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(15, TimeUnit.SECONDS)
+                    .readTimeout(30, TimeUnit.SECONDS)
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .build()
+                val existing = if (file.exists()) file.length() else 0L
+                val requestBuilder = Request.Builder().url(url)
+                    .header("User-Agent", POST_VIDEO_UA)
+                if (existing > 0) requestBuilder.header("Range", "bytes=$existing-")
+                val response = client.newCall(requestBuilder.build()).execute()
+                response.use { resp ->
+                    if (!resp.isSuccessful && resp.code != 416) throw IOException("HTTP ${resp.code}")
+                    val body = resp.body ?: throw IOException("empty body")
+                    if (resp.code == 416) {
+                        // The cached file is already complete: play it.
+                        withContext(Dispatchers.Main) {
+                            if (!downloading) return@withContext
+                            downloading = false
+                            downloadProgress = 1f
+                            playLocalFile(file)
+                        }
+                        return@launch
+                    }
+                    val append = resp.code == 206 && existing > 0
+                    val total = (if (append) existing else 0L) + body.contentLength().coerceAtLeast(0L)
+                    var downloaded = if (append) existing else 0L
+                    FileOutputStream(file, append).use { out ->
+                        body.byteStream().use { input ->
+                            val buffer = ByteArray(8192)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                out.write(buffer, 0, read)
+                                downloaded += read
+                                if (total > 0) {
+                                    val frac = (downloaded.toFloat() / total).coerceIn(0f, 1f)
+                                    withContext(Dispatchers.Main) { downloadProgress = frac }
+                                }
+                            }
+                        }
+                    }
+                    if (file.length() == 0L) throw IOException("empty file")
+                    withContext(Dispatchers.Main) {
+                        if (!downloading) return@withContext // the stream recovered meanwhile
+                        downloading = false
+                        downloadProgress = 1f
+                        playLocalFile(file)
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e // the stream recovered and cancelled the download: not a failure
+            } catch (e: Exception) {
+                android.util.Log.w("PostVideo", "download failed for $url", e)
+                withContext(Dispatchers.Main) {
+                    downloading = false
+                    downloadFailed = true
+                    isLoading = false
+                    isPlaying = false
+                }
+            }
+        }
+    }
+
     LaunchedEffect(isPlaying, current) {
         while (isPlaying && current != null) {
             delay(300)
@@ -677,24 +807,33 @@ private fun PostVideo(url: String, ar: Boolean) {
         }
     }
     // Never spin forever: if the player is still buffering 15 s after
-    // the tap, show the "couldn't play / open in browser" row instead.
-    // If it recovers later, the READY callback clears the failure.
+    // the tap, fall back to downloading the file instead of failing.
     LaunchedEffect(isLoading, current) {
         if (isLoading && current != null) {
             delay(15_000)
-            if (isLoading) { failed = true; isLoading = false }
+            if (isLoading) {
+                if (!downloadAttempted) {
+                    startDownload()
+                } else if (!downloading) {
+                    // The local file is stalling too: show retry, stop spinning.
+                    downloadFailed = true
+                    isLoading = false
+                }
+            }
         }
     }
     fun togglePlay() {
+        if (downloading) return // a tap during the download does nothing
         val p = current
         when {
             p == null -> {
-                failed = false
+                downloadFailed = false
+                downloadAttempted = false
                 // Browser-like User-Agent: some CDNs/edge filters stall or
                 // challenge the default ExoPlayer UA, leaving the player
                 // buffering forever. Redirects stay allowed.
                 val dataSourceFactory = DefaultHttpDataSource.Factory()
-                    .setUserAgent("Mozilla/5.0 (Linux; Android 14; Moto G35 5G) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                    .setUserAgent(POST_VIDEO_UA)
                     .setAllowCrossProtocolRedirects(true)
                 val created = ExoPlayer.Builder(context)
                     .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
@@ -702,11 +841,29 @@ private fun PostVideo(url: String, ar: Boolean) {
                     addListener(object : Player.Listener {
                         override fun onPlaybackStateChanged(state: Int) {
                             if (state == Player.STATE_BUFFERING) isLoading = true
-                            if (state == Player.STATE_READY) { isLoading = false; failed = false }
+                            if (state == Player.STATE_READY) {
+                                isLoading = false
+                                downloadFailed = false
+                                // The stream recovered: the fallback download is no longer needed.
+                                if (downloading) {
+                                    downloadJob?.cancel()
+                                    downloadJob = null
+                                    downloading = false
+                                }
+                            }
                             if (state == Player.STATE_ENDED) { isPlaying = false; isLoading = false }
                         }
                         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                            failed = true; isPlaying = false; isLoading = false
+                            if (downloading) return // the download fallback is already running
+                            // Streaming failed: download the file and play it locally.
+                            // Only if the download was already tried does this mean real failure.
+                            if (!downloadAttempted) {
+                                startDownload()
+                            } else {
+                                downloadFailed = true
+                                isPlaying = false
+                                isLoading = false
+                            }
                         }
                     })
                     setMediaItem(
@@ -758,6 +915,27 @@ private fun PostVideo(url: String, ar: Boolean) {
                 onSeek = { frac -> current?.seekTo((frac * durationMs).toLong()) },
                 onFullscreen = { fullscreen = true },
             )
+            if (downloading) {
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        if (ar) "جارٍ تحميل الفيديو… ${formatCount((downloadProgress * 100).toInt(), ar)}٪"
+                        else "Downloading video… ${(downloadProgress * 100).toInt()}%",
+                        color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { downloadProgress },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Color(0xFF3B82F6),
+                        trackColor = Color.White.copy(alpha = 0.25f),
+                    )
+                }
+            }
         }
         if (fullscreen && current != null) {
             Dialog(
@@ -785,25 +963,22 @@ private fun PostVideo(url: String, ar: Boolean) {
                 }
             }
         }
-        if (failed) {
+        // No browser exit any more (v2.6.2): if even the download fails, only retry shows.
+        if (downloadFailed) {
             Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (ar) "تعذّر تشغيل الفيديو" else "Couldn't play the video",
+                    if (ar) "تعذّر تحميل الفيديو" else "Couldn't download the video",
                     color = sky.inkSoft, fontSize = 12.sp, modifier = Modifier.weight(1f),
                 )
-                Text(
-                    if (ar) "فتح في المتصفح" else "Open in browser",
-                    color = sky.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                GlassButton(
+                    if (ar) "إعادة المحاولة" else "Retry",
+                    onClick = {
+                        // A corrupt cached file would fail the same way again: drop it and fetch fresh.
+                        runCatching { downloadFile().delete() }
+                        downloadAttempted = false
+                        startDownload()
+                    },
+                    filled = true,
                 )
             }
         }
