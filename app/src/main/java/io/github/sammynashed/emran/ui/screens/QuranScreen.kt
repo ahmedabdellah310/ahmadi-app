@@ -769,6 +769,12 @@ fun QuranScreen(
 
                 // The ayah whose meaning is open (tapped on the page), and the reader's own bookmarks.
                 var selectedAyah by remember(state.chapter.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+                // The floating menu for a tapped ayah (tafsir / copy / share /
+                // share as a picture); tafsir no longer opens straight from the tap.
+                var ayahMenu by remember(state.chapter.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+                // A search hit in this surah: the pager turns to its page.
+                // The Int is a nonce, so the same ayah twice still re-triggers.
+                var searchJump by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) }
                 // The single word tapped in word-by-word mode (surah, ayah, word index).
                 var selectedWord by remember(state.chapter.id) { mutableStateOf<Triple<Int, Int, Int>?>(null) }
                 // True when the tapped word's own audio could not be fetched
@@ -779,6 +785,7 @@ fun QuranScreen(
                 // whether the tap reads the ayah aloud); persisted in SharedPreferences.
                 var tapMode by remember { mutableStateOf(MushafTapPrefs.mode(recitationContext)) }
                 var tapReadsAyah by remember { mutableStateOf(MushafTapPrefs.readsAyah(recitationContext)) }
+                var wordByWord by remember { mutableStateOf(MushafTapPrefs.wordByWordEnabled(recitationContext)) }
                 // The ayah the reciter is on: marked on the page, and the page follows it.
                 val audioNow by io.github.sammynashed.emran.data.audio.QuranAudio.state.collectAsState()
                 // Only when the recitation is of the surah you opened: opening another surah while one
@@ -842,6 +849,13 @@ fun QuranScreen(
                         }
                     }
                 }
+                // A search hit: another surah loads through the ViewModel
+                // (its jump + focus handling); this surah turns its own pager.
+                fun jumpToSearchHit(s: Int, a: Int) {
+                    if (s != state.chapter.id) { viewModel.openAyah(s, a); return }
+                    if (isPaginatedMode) searchJump = Triple(s, a, System.nanoTime().toInt())
+                    else viewModel.openAyah(s, a)
+                }
                 val onAyahTap: (Int, Int) -> Boolean = { s, a ->
                     // v2.3.18: a tap on a word while recording also shows the
                     // Hifz panel for 2 seconds (the tap's own action below
@@ -857,7 +871,9 @@ fun QuranScreen(
                         }
                     }
                     if (allowed) {
-                        selectedAyah = s to a
+                        // A tap opens the floating menu, not the tafsir
+                        // directly; تفسير is one of its choices.
+                        ayahMenu = s to a
                         openPanel = null
                         // Hifz must not hear the reciter, so no audio while it runs.
                         if (!hifzMode && tapReadsAyah) playTappedAyah(s, a)
@@ -872,7 +888,7 @@ fun QuranScreen(
                 // mapping for the word, or the phone is offline and the word
                 // is not cached yet — does the tap read the whole ayah instead.
                 val onWordTap: (Int, Int, Int) -> Boolean = { s, a, w ->
-                    if (hifzMode || tapMode != MushafTapPrefs.TapMode.WORD) false
+                    if (hifzMode || !wordByWord || tapMode != MushafTapPrefs.TapMode.WORD) false
                     else {
                         selectedWord = Triple(s, a, w)
                         openPanel = null
@@ -988,6 +1004,18 @@ fun QuranScreen(
                             )
                         }
 
+                        // Search above the page: an ayah (words, or 2:255) or a
+                        // surah (name or number); a tap turns to its page.
+                        if (showChrome) {
+                            MushafSearchBar(
+                                lang = lang,
+                                chapters = allChapters,
+                                ink = animatedTextColor,
+                                onJump = { s, a -> jumpToSearchHit(s, a) },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+
                         // PAGE BOUNDARIES BORDER FOR AUTHENTIC PHYSICAL MUSHAF FEEL
                         Box(
                             modifier = Modifier
@@ -1091,6 +1119,30 @@ fun QuranScreen(
                                 LaunchedEffect(pagerState.currentPage, pages) {
                                     visibleVerses = pages.getOrNull(pagerState.currentPage).orEmpty()
                                 }
+
+                                // A search hit in this surah: turn to its page.
+                                LaunchedEffect(searchJump) {
+                                    val jump = searchJump ?: return@LaunchedEffect
+                                    val s = jump.first
+                                    val a = jump.second
+                                    val printed = io.github.sammynashed.emran.tajweed.MushafLayout.pageOf(recitationContext, s, a)
+                                    val i = printed?.let { sortedPageKeys.indexOf(it) }?.takeIf { it >= 0 }
+                                        ?: pages.indexOfFirst { pg -> pg.any { it.chapterId == s && it.id == a } }
+                                    if (i >= 0 && i != pagerState.currentPage) pagerState.animateScrollToPage(i)
+                                    searchJump = null
+                                }
+
+                                // Word-by-word audio for this page, fetched on
+                                // first use and cached in the app's files, so
+                                // it then plays offline. Only while the
+                                // feature is on and taps read aloud.
+                                LaunchedEffect(pagerState.currentPage, wordByWord, tapReadsAyah) {
+                                    if (!wordByWord || !tapReadsAyah) return@LaunchedEffect
+                                    val pageNum = sortedPageKeys.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
+                                    hifzScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        runCatching { io.github.sammynashed.emran.data.audio.WordAudio.prefetchPage(recitationContext, pageNum) }
+                                    }
+                                }
                                 LaunchedEffect(playingAyah, pages) {
                                     val (s, a) = playingAyah ?: return@LaunchedEffect
                                     // The page the ayah is printed on (not the verse list's guess).
@@ -1155,7 +1207,7 @@ fun QuranScreen(
                                                     arabicDigits = arabicDigits,
                                                     surahNames = surahNames + (state.chapter.id to state.chapter.name),
                                                     onlySurah = if (isContinuous) null else state.chapter.id,
-                                                    focusAyah = playingAyah ?: selectedAyah ?: focusAyah,
+                                                    focusAyah = playingAyah ?: selectedAyah ?: ayahMenu ?: focusAyah,
                                                     onAyahTap = onAyahTap,
                                                     onWordTap = onWordTap,
                                                     wrongAyahs = hifz.wrongAyahs,
@@ -1384,7 +1436,7 @@ fun QuranScreen(
                                                 arabicDigits = arabicDigits,
                                                 surahNames = surahNames + (state.chapter.id to state.chapter.name),
                                                 onlySurah = if (isContinuous) null else state.chapter.id,
-                                                focusAyah = playingAyah ?: selectedAyah ?: focusAyah,
+                                                focusAyah = playingAyah ?: selectedAyah ?: ayahMenu ?: focusAyah,
                                                 onAyahTap = onAyahTap,
                                                 onWordTap = onWordTap,
                                                 wrongAyahs = hifz.wrongAyahs,
@@ -1852,6 +1904,8 @@ fun QuranScreen(
                                         onTapModeChange = { tapMode = it; MushafTapPrefs.saveMode(recitationContext, it) },
                                         tapReadsAyah = tapReadsAyah,
                                         onTapReadsChange = { tapReadsAyah = it; MushafTapPrefs.saveReadsAyah(recitationContext, it) },
+                                        wordByWord = wordByWord,
+                                        onWordByWordChange = { wordByWord = it; MushafTapPrefs.saveWordByWordEnabled(recitationContext, it) },
                                     )
                                 }
 
@@ -1984,6 +2038,79 @@ fun QuranScreen(
                         }
                     }
 
+                    // The floating menu for a tapped ayah: tafsir, copy,
+                    // share, or share as a picture. Tafsir no longer opens
+                    // straight from the tap.
+                    val menu = ayahMenu
+                    if (menu != null) {
+                        val (s, a) = menu
+                        val ayahText = remember(s, a, state.verses) {
+                            state.verses.firstOrNull { it.chapterId == s && it.id == a }?.text.orEmpty()
+                        }
+                        val surahLabel = allChapters.firstOrNull { it.id == s }
+                            ?.let { if (lang == "ar") it.name else it.transliteration }
+                            ?: state.chapter.name
+                        Dialog(onDismissRequest = { ayahMenu = null }) {
+                            io.github.sammynashed.emran.ui.design.GlassPanel(
+                                Modifier.fillMaxWidth(),
+                                cornerRadius = io.github.sammynashed.emran.ui.design.Radius.row,
+                                tint = 0.9f, lens = false,
+                            ) {
+                                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                    Text(
+                                        if (ar) "سورة $surahLabel · الآية $a" else "$surahLabel · $s:$a",
+                                        color = currentTheme.textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                    )
+                                    AyahMenuRow(Icons.Filled.MenuBook, if (ar) "تفسير" else "Tafsir", currentTheme.textColor) {
+                                        ayahMenu = null
+                                        selectedAyah = s to a
+                                    }
+                                    AyahMenuRow(Icons.Filled.ContentCopy, if (ar) "نسخ" else "Copy", currentTheme.textColor) {
+                                        ayahMenu = null
+                                        runCatching {
+                                            val clipboard = recitationContext.getSystemService(android.content.ClipboardManager::class.java)
+                                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("ayah", ayahText))
+                                        }
+                                        bookmarkNotice = if (lang == "ar") "نُسخت الآية" else "Ayah copied"
+                                    }
+                                    AyahMenuRow(Icons.Filled.Share, if (ar) "مشاركة" else "Share", currentTheme.textColor) {
+                                        ayahMenu = null
+                                        runCatching {
+                                            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(
+                                                    android.content.Intent.EXTRA_TEXT,
+                                                    "$ayahText\n— ${if (ar) "سورة $surahLabel ($s:$a)" else "$surahLabel $s:$a"}",
+                                                )
+                                            }
+                                            recitationContext.startActivity(
+                                                android.content.Intent.createChooser(send, null)
+                                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    }
+                                    AyahMenuRow(Icons.Filled.Image, if (ar) "مشاركة كصورة" else "Share as image", currentTheme.textColor) {
+                                        ayahMenu = null
+                                        runCatching {
+                                            io.github.sammynashed.emran.ui.share.ShareCard.share(
+                                                recitationContext,
+                                                io.github.sammynashed.emran.ui.share.ShareCard.Content(
+                                                    arabic = ayahText,
+                                                    quran = true,
+                                                    source = if (ar) "القرآن الكريم · سورة $surahLabel · $s:$a"
+                                                    else "Qur'an · $surahLabel $s:$a",
+                                                ),
+                                                lang = lang,
+                                                withCaption = false,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // The meaning of the tapped ayah, over everything else in the reader.
                     androidx.compose.animation.AnimatedVisibility(
                         visible = selectedAyah != null,
@@ -2038,6 +2165,143 @@ fun QuranScreen(
                             word = wordText,
                             wordAudioFallback = wordAudioFallback,
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** One row of the tapped-ayah menu. */
+@Composable
+private fun AyahMenuRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, ink: Color, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(14.dp))
+        Text(label, color = ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+private class MushafHit(val surah: Int, val ayah: Int, val text: String, val plain: String)
+
+/**
+ * Search above the muṣḥaf page: an ayah (words, or a 2:255 reference) or
+ * a surah (name or number). A tap turns to its page ([onJump]).
+ *
+ * The full-ayah index is built once, in the background, the first time
+ * anything is typed — never on opening the reader. The field uses the
+ * reader's own ink, not the sky's, so it reads on the page colour.
+ */
+@Composable
+private fun MushafSearchBar(
+    lang: String,
+    chapters: List<QuranChapter>,
+    ink: Color,
+    onJump: (surah: Int, ayah: Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ar = lang == "ar"
+    val context = LocalContext.current
+    var query by rememberSaveable { mutableStateOf("") }
+    var index by remember { mutableStateOf<List<MushafHit>>(emptyList()) }
+    LaunchedEffect(query) {
+        if (query.isNotBlank() && index.isEmpty()) {
+            index = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val repo = io.github.sammynashed.emran.data.repository.QuranRepository(context.applicationContext)
+                    repo.getChapters().flatMap { ch ->
+                        repo.getSurahVerses(ch.id).verses.map { MushafHit(ch.id, it.id, it.text, normalizeArabic(it.text)) }
+                    }
+                }.getOrDefault(emptyList())
+            }
+        }
+    }
+    val ref = Regex("^(\\d{1,3})\\s*[:/.\\s]\\s*(\\d{1,3})$").find(query.trim())
+    val surahHits = remember(query, chapters) {
+        val nq = normalizeArabic(query.trim())
+        if (nq.length < 2) emptyList()
+        else chapters.filter {
+            normalizeArabic(it.name).contains(nq) ||
+                it.transliteration.lowercase().replace("-", " ").contains(nq) ||
+                it.id.toString() == query.trim()
+        }.take(4)
+    }
+    val ayahHits = remember(query, index) {
+        val q = normalizeArabic(query.trim())
+        when {
+            ref != null -> index.filter { it.surah == ref.groupValues[1].toInt() && it.ayah == ref.groupValues[2].toInt() }
+            q.length >= 2 && q.any { it.code in 0x0600..0x06FF } -> index.filter { it.plain.contains(q) }.take(6)
+            else -> emptyList()
+        }
+    }
+    Column(modifier) {
+        io.github.sammynashed.emran.ui.design.GlassPanel(
+            Modifier.fillMaxWidth(),
+            cornerRadius = io.github.sammynashed.emran.ui.design.Radius.row, tint = 0.9f, lens = false,
+        ) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Search, null, tint = ink.copy(alpha = 0.6f), modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(12.dp))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) Text(
+                        if (ar) "ابحث عن آية أو سورة… مثلاً 2:255" else "Search an ayah or surah… e.g. 2:255",
+                        color = ink.copy(alpha = 0.6f), fontSize = 16.sp,
+                    )
+                    androidx.compose.foundation.text.BasicTextField(
+                        value = query, onValueChange = { query = it }, singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(color = ink, fontSize = 17.sp),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(ink),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Icon(Icons.Filled.Close, if (ar) "مسح" else "Clear", tint = ink.copy(alpha = 0.6f), modifier = Modifier.size(22.dp).clickable { query = "" })
+                }
+            }
+        }
+        if (query.isNotBlank() && (surahHits.isNotEmpty() || ayahHits.isNotEmpty())) {
+            Spacer(Modifier.height(8.dp))
+            io.github.sammynashed.emran.ui.design.GlassPanel(
+                Modifier.fillMaxWidth(),
+                cornerRadius = io.github.sammynashed.emran.ui.design.Radius.row, tint = 0.9f, lens = false,
+            ) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    surahHits.forEach { ch ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { query = ""; onJump(ch.id, 1) }
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (ar) "سورة ${ch.name}" else ch.transliteration,
+                                color = ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                if (ar) "${ch.total_verses} آية" else "${ch.total_verses} ayat",
+                                color = ink.copy(alpha = 0.6f), fontSize = 12.sp,
+                            )
+                        }
+                    }
+                    ayahHits.forEach { hit ->
+                        val ch = chapters.firstOrNull { it.id == hit.surah }
+                        Column(
+                            Modifier.fillMaxWidth().clickable { query = ""; onJump(hit.surah, hit.ayah) }
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                hit.text, color = ink, fontSize = 19.sp, lineHeight = 30.sp, maxLines = 2,
+                                fontFamily = MushafFontFamily, modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                if (ar) "سورة ${ch?.name ?: hit.surah} · الآية ${hit.ayah}"
+                                else "${ch?.transliteration ?: hit.surah} · ${hit.surah}:${hit.ayah}",
+                                color = ink.copy(alpha = 0.6f), fontSize = 12.sp,
+                            )
+                        }
                     }
                 }
             }

@@ -38,6 +38,9 @@ class BootReceiver : BroadcastReceiver() {
                 val wm = WorkManager.getInstance(context)
                 wm.enqueue(OneTimeWorkRequestBuilder<PrayerScheduleWorker>().build())
                 ensureDaily(context)
+                // The help-chat + posts background sync (new-post / new-reply
+                // notifications) is periodic, so it also needs re-arming here.
+                BackgroundSyncWorker.schedule(context)
             } catch (e: Exception) {
                 android.util.Log.e("BootReceiver", "WorkManager schedule failed", e)
             }

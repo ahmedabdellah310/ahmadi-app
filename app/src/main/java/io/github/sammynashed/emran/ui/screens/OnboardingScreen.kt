@@ -46,6 +46,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -306,12 +307,37 @@ private fun PlaceStep(ar: Boolean, selected: LocationPreset?, onPick: (LocationP
         if (query.isBlank()) LocationPresets.list
         else LocationPresets.list.filter { LocationPresets.getLocalizedName(it.name, lang).contains(query, ignoreCase = true) }
     }
+    var showEgypt by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         Header(
             if (ar) "أين أنت؟" else "Where are you?",
             if (ar) "لحساب مواقيت الصلاة في مدينتك." else "To work out the prayer times for your city.",
         )
         CurrentLocationButton(lang = lang, onLocationResolved = onPick)
+        Spacer(Modifier.height(12.dp))
+
+        // Egypt: the full governorate -> center -> village picker.
+        GlassPanel(Modifier.fillMaxWidth(), cornerRadius = 22.dp, tint = 0.8f) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showEgypt = true }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.LocationOn, null, tint = sky.ink, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (ar) "أنا في مصر" else "I'm in Egypt",
+                        color = sky.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        if (ar) "اختر محافظتك ومركزك وقريتك" else "Pick your governorate, center and village",
+                        color = sky.inkSoft, fontSize = 12.sp,
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(12.dp))
 
         if (selected != null) {
@@ -369,6 +395,15 @@ private fun PlaceStep(ar: Boolean, selected: LocationPreset?, onPick: (LocationP
                 }
             }
         }
+    }
+    if (showEgypt) {
+        EgyptLocationPickerDialog(
+            ar = ar,
+            lang = lang,
+            preselect = null,
+            onPick = { onPick(it); showEgypt = false },
+            onDismiss = { showEgypt = false },
+        )
     }
 }
 

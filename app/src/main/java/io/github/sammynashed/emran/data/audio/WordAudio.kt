@@ -23,7 +23,9 @@ import java.net.URL
  * verified against the Quran.com API for all 6,236 āyāt before it was bundled;
  * an āyah missing from it simply falls back to the whole āyah, as before.
  *
- * Files are downloaded on demand into cacheDir/word-audio/ and reused. The
+ * Files are downloaded on demand into filesDir/word-audio/ and reused (see
+ * [prefetchPage]/[prefetchSurah] for fetching a whole page or surah on
+ * first use, so it then reads word by word offline). The
  * player is a plain MediaPlayer, not the recitation queue: a one-second word
  * must not replace the queue, the Now-playing state, or the Listen screen.
  * All player access is confined to the main thread.
@@ -58,9 +60,76 @@ object WordAudio {
         return nums.getOrNull(word)
     }
 
+    /**
+     * Word audio lives in the app's files (filesDir), not the cache: the
+     * cache may be cleared by the system, and a word once downloaded must
+     * stay for offline reading. Files downloaded by older builds into
+     * cacheDir are adopted (moved) on first use, not downloaded again.
+     */
     private fun fileFor(context: Context, surah: Int, ayah: Int, num: Int): File {
-        val dir = File(context.cacheDir, DIR).apply { mkdirs() }
+        val dir = File(context.filesDir, DIR).apply { mkdirs() }
         return File(dir, "wbw_%03d_%03d_%03d.mp3".format(surah, ayah, num))
+    }
+
+    private fun legacyFileFor(context: Context, surah: Int, ayah: Int, num: Int): File =
+        File(File(context.cacheDir, DIR), "wbw_%03d_%03d_%03d.mp3".format(surah, ayah, num))
+
+    /** The cached file for a word, adopting a legacy cacheDir copy into filesDir when found. */
+    private fun cachedFile(context: Context, surah: Int, ayah: Int, num: Int): File? {
+        val file = fileFor(context, surah, ayah, num)
+        if (file.exists() && file.length() > 0) return file
+        val legacy = legacyFileFor(context, surah, ayah, num)
+        if (legacy.exists() && legacy.length() > 0) {
+            return if (runCatching { legacy.renameTo(file) }.getOrDefault(false) && file.exists()) file else legacy
+        }
+        return null
+    }
+
+    /**
+     * Downloads every word file of one surah that is not cached yet (first
+     * use), so the surah then reads word by word offline. Returns how many
+     * were newly downloaded. Never throws; offline just downloads nothing.
+     * The whole Qur'an's word audio is never bundled in the APK — only the
+     * pages/surahs actually opened are fetched, one small MP3 per word.
+     */
+    suspend fun prefetchSurah(context: Context, surah: Int): Int = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val nums = runCatching { loadMap(appContext) }.getOrNull() ?: return@withContext 0
+        var downloaded = 0
+        for ((key, arr) in nums) {
+            val parts = key.split(":")
+            if (parts.size != 2 || parts[0].toIntOrNull() != surah) continue
+            val ayah = parts[1].toIntOrNull() ?: continue
+            for (num in arr) {
+                val file = fileFor(appContext, surah, ayah, num)
+                if (file.exists() && file.length() > 0) continue
+                if (cachedFile(appContext, surah, ayah, num) != null) continue
+                if (download(surah, ayah, num, file)) downloaded++
+            }
+        }
+        downloaded
+    }
+
+    /** Downloads every word file of one printed page that is not cached yet (first use). */
+    suspend fun prefetchPage(context: Context, page: Int): Int = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val nums = runCatching { loadMap(appContext) }.getOrNull() ?: return@withContext 0
+        val runs = runCatching {
+            io.github.sammynashed.emran.tajweed.MushafLayout.linesOf(appContext, page).flatten()
+        }.getOrNull() ?: return@withContext 0
+        // One entry per ayah on the page (a line may split an ayah into several runs).
+        val ayahs = runs.map { it.surah to it.ayah }.toSet()
+        var downloaded = 0
+        for ((s, a) in ayahs) {
+            val arr = nums["$s:$a"] ?: continue
+            for (num in arr) {
+                val file = fileFor(appContext, s, a, num)
+                if (file.exists() && file.length() > 0) continue
+                if (cachedFile(appContext, s, a, num) != null) continue
+                if (download(s, a, num, file)) downloaded++
+            }
+        }
+        downloaded
     }
 
     /** Downloads one word file; a unique temp name keeps two taps from clashing. */
@@ -106,7 +175,7 @@ object WordAudio {
             val num = withContext(Dispatchers.IO) { audioNumber(appContext, surah, ayah, word) }
                 ?: return Result.FALLBACK_AYAH
             val file = fileFor(appContext, surah, ayah, num)
-            val ready = if (file.exists() && file.length() > 0) true
+            val ready = if (cachedFile(appContext, surah, ayah, num) != null) true
                 else withContext(Dispatchers.IO) { download(surah, ayah, num, file) }
             if (!ready) return Result.FALLBACK_AYAH
             withContext(Dispatchers.Main) {

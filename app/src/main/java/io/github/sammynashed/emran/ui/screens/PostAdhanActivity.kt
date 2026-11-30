@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -78,6 +79,10 @@ class PostAdhanActivity : ComponentActivity() {
                     WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
             )
         }
+        // Stay up until the user closes it: the screen never sleeps away,
+        // and the back key does not dismiss it (only «إغلاق» does).
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onBackPressedDispatcher.addCallback(this) { /* only إغلاق closes this screen */ }
         // The notification did its job once this screen is up.
         runCatching {
             (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)

@@ -57,7 +57,7 @@ enum class GlassTier { FLAT, BLUR, LENS }
 // Android 12 used to get BLUR: its RenderEffect blur is redone on every frame the sky draws, and measured 49-51%
 // janky frames on Home (2026-10-26) against 4% for FLAT, which looks the same under the frosted film. So only
 // LENS (Android 13+) bends the sky; everything else shows it unblurred.
-fun currentGlassTier(): GlassTier = SkyDebug.glassTier ?: when {
+fun currentGlassTier(): GlassTier = SkyDebug.glassTier ?: SkySettings.glassStyle ?: when {
     Build.VERSION.SDK_INT >= 33 -> GlassTier.LENS
     else -> GlassTier.FLAT
 }

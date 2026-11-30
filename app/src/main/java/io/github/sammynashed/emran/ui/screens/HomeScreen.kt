@@ -112,6 +112,12 @@ fun HomeScreen(
                 CalendarButton(day = badgeDay, label = if (ar) "التقويم" else "Calendar", onClick = onOpenCalendar)
             }
 
+            // Ayah of the Day sits at the very top, above the prayer-time
+            // block in the middle.
+            Spacer(Modifier.height(Space.md))
+            AyahOfTheDayCard(ayah = ayah, ar = ar, onOpen = onOpenAyah)
+            Spacer(Modifier.height(Space.md))
+
             // The answer Home exists for, at its natural height with room to breathe.
             Box((if (short) Modifier.padding(vertical = Space.xl) else Modifier.weight(1f).heightIn(min = 150.dp)).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 val key = preview?.key ?: countdown.nextPrayerName.removeSuffix(" (Tomorrow)")
@@ -140,7 +146,6 @@ fun HomeScreen(
                     onStep = { dayOffset = (dayOffset + it).coerceIn(-365, 365) },
                     onToday = { dayOffset = 0 },
                 )
-                AyahOfTheDayCard(ayah = ayah, ar = ar, onOpen = onOpenAyah)
                 DoorsCard(
                     pTimes, now, ar,
                     onTasbeeh = onNavigateToTasbeeh, onAdhkar = onOpenAdhkar, onAdhkarNow = onOpenAdhkarDetail,

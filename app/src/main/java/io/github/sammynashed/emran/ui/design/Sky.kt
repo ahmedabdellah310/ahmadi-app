@@ -439,6 +439,12 @@ object SkySettings {
         private set(v) { calmState.value = v }
     private var loaded = false
 
+    private val glassState = androidx.compose.runtime.mutableStateOf<GlassTier?>(null)
+    /** The user's glass style, or null for automatic (by Android version). */
+    var glassStyle: GlassTier?
+        get() = glassState.value
+        private set(v) { glassState.value = v }
+
     private fun prefs(context: android.content.Context) =
         context.applicationContext.getSharedPreferences("emran_ui", android.content.Context.MODE_PRIVATE)
 
@@ -446,12 +452,21 @@ object SkySettings {
         if (loaded) return
         loaded = true
         calm = prefs(context).getBoolean("calm_sky", false)
+        glassStyle = prefs(context).getString("glass_style", null)
+            ?.let { runCatching { GlassTier.valueOf(it) }.getOrNull() }
     }
 
     fun set(context: android.content.Context, value: Boolean) {
         loaded = true
         calm = value
         prefs(context).edit().putBoolean("calm_sky", value).apply()
+    }
+
+    /** Persists the user's glass style (null = automatic); read by [currentGlassTier]. */
+    fun setGlassStyle(context: android.content.Context, value: GlassTier?) {
+        loaded = true
+        glassStyle = value
+        prefs(context).edit().putString("glass_style", value?.name).apply()
     }
 }
 

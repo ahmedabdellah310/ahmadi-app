@@ -30,6 +30,11 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
         private var appContextForFocus: Context? = null
         /** The user's own alarm volume, put back when a wake-up adhan ends. */
         private var savedAlarmVolume: Int? = null
+        /** The prayer + play kind of the adhan now sounding (null when none). */
+        private var currentAdhanPrayer: String? = null
+        private var currentAdhanPlay: AdhanPolicy.Play? = null
+        /** Fires when the screen turns off mid-adhan (the power key): the adhan stops and the post-adhan screen shows on unlock. */
+        private var screenOffReceiver: BroadcastReceiver? = null
         const val ACTION_MUTE_ADHAN = "io.github.sammynashed.emran.IMAD_ACTION_MUTE_ADHAN"
 
         /** The user's switch for this prayer's adhan (Sunrise has its own; it used to borrow Fajr's). */
@@ -51,9 +56,23 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
             }
         }
 
-        fun muteAdhan(context: Context? = null) {
+        /**
+         * Stops a sounding adhan and releases everything it held. When
+         * [showPostAdhan] is true and an adhan was actually sounding, the
+         * post-adhan screen opens too — so a stop from any path (power key,
+         * volume keys, notification action, swiping the notification away)
+         * still shows the adhan text and the dua after it. The natural end
+         * keeps its own explicit call (completion fires with the player
+         * already stopped, so it cannot use this flag).
+         */
+        fun muteAdhan(context: Context? = null, showPostAdhan: Boolean = false) {
             fadeStep?.let { fadeHandler.removeCallbacks(it) }
             fadeStep = null
+            val wasPlaying = try { mediaPlayer?.isPlaying == true } catch (_: Exception) { false }
+            val stoppedPrayer = currentAdhanPrayer
+            val stoppedPlay = currentAdhanPlay
+            currentAdhanPrayer = null
+            currentAdhanPlay = null
             focusRequest?.let { req ->
                 val am = (context?.applicationContext ?: appContextForFocus)?.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
                 runCatching { am?.abandonAudioFocusRequest(req) }
@@ -83,6 +102,18 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
                 volumeReceiver = null
             }
 
+            // The screen-off watch ends with the adhan it was watching.
+            screenOffReceiver?.let { receiver ->
+                (context?.applicationContext ?: appContextForFocus)?.let { appContext ->
+                    try {
+                        appContext.unregisterReceiver(receiver)
+                    } catch (e: Exception) {
+                        // safe ignore if already unregistered or not found
+                    }
+                }
+                screenOffReceiver = null
+            }
+
             runCatching { keySession?.isActive = false; keySession?.release() }
             keySession = null
             try {
@@ -96,6 +127,13 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
                 android.util.Log.e("PrayerAlarmReceiver", "Error stopping MediaPlayer", e)
             } finally {
                 mediaPlayer = null
+            }
+            // A stopped adhan still gets its screen: the text and the dua
+            // after it are the point, however the adhan ended.
+            if (showPostAdhan && wasPlaying && stoppedPrayer != null && stoppedPrayer != "Sunrise" &&
+                (stoppedPlay == AdhanPolicy.Play.ADHAN || stoppedPlay == AdhanPolicy.Play.WAKE)
+            ) {
+                (context?.applicationContext ?: appContextForFocus)?.let { showPostAdhanScreen(it, stoppedPrayer) }
             }
         }
 
@@ -149,7 +187,10 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setAutoCancel(true)
+                // Ongoing, not swipable: this screen must not disappear
+                // until the user closes it — the activity cancels it once open.
+                .setOngoing(true)
+                .setAutoCancel(false)
                 .setContentIntent(pendingIntent)
                 .setFullScreenIntent(pendingIntent, true)
                 .build()
@@ -181,7 +222,7 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
         val action = intent.action
         if (action == ACTION_MUTE_ADHAN) {
             AdhanKeepAliveService.removeNotificationOnStop()
-            muteAdhan(context)
+            muteAdhan(context, showPostAdhan = true)
             val prayerName = intent.getStringExtra("PRAYER_NAME") ?: "Salah"
             val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             notificationManager.cancel(prayerName.hashCode())
@@ -506,6 +547,23 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
             }
             mediaPlayer = player
             adhanStartedAt = android.os.SystemClock.elapsedRealtime()
+            // Remember what is sounding, so any stop (power key, volume
+            // keys, notification action) can still open the post-adhan screen.
+            currentAdhanPrayer = prayerName
+            currentAdhanPlay = play
+            // The power key turns the screen off mid-adhan: that stops the
+            // adhan and the post-adhan screen shows on unlock (full-screen
+            // intent + showWhenLocked, like the natural end).
+            val offReceiver = object : BroadcastReceiver() {
+                override fun onReceive(subContext: Context, subIntent: Intent) {
+                    if (subIntent.action == Intent.ACTION_SCREEN_OFF) {
+                        android.util.Log.d("PrayerAlarmReceiver", "Screen off during adhan: stopping and showing the post-adhan screen.")
+                        muteAdhan(appContext, showPostAdhan = true)
+                    }
+                }
+            }
+            screenOffReceiver = offReceiver
+            runCatching { appContext.registerReceiver(offReceiver, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF)) }
             // A whole adhan runs for minutes, long after this receiver returns. Without a foreground service the
             // process is cached, and HyperOS/Android freeze or kill cached apps, which cuts the adhan off mid-way.
             AdhanKeepAliveService.start(appContext, prayerName.hashCode(), notification)
@@ -533,7 +591,7 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
                 override fun onReceive(subContext: Context, subIntent: Intent) {
                     if (subIntent.action == "android.media.VOLUME_CHANGED_ACTION" && android.os.SystemClock.uptimeMillis() >= armedAt) {
                         android.util.Log.d("PrayerAlarmReceiver", "Volume keys changed detected in background. Stops/mutes Adhan playback.")
-                        muteAdhan(appContext)
+                        muteAdhan(appContext, showPostAdhan = true)
                     }
                 }
             }
@@ -543,7 +601,7 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
                 val session = android.media.session.MediaSession(appContext, "adhan-keys")
                 val provider = object : android.media.VolumeProvider(android.media.VolumeProvider.VOLUME_CONTROL_RELATIVE, 100, 50) {
                     override fun onAdjustVolume(direction: Int) {
-                        if (android.os.SystemClock.uptimeMillis() >= armedAt - 1500L) muteAdhan(appContext)
+                        if (android.os.SystemClock.uptimeMillis() >= armedAt - 1500L) muteAdhan(appContext, showPostAdhan = true)
                     }
                 }
                 session.setPlaybackToRemote(provider)

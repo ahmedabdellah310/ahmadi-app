@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+import io.github.sammynashed.emran.data.EgyptDivisions
 import io.github.sammynashed.emran.data.LocationPreset
 import io.github.sammynashed.emran.data.LocationPresets
 import io.github.sammynashed.emran.service.NotificationHealth
@@ -452,7 +453,10 @@ fun LocationDialog(
     onDismiss: () -> Unit,
 ) {
     val sky = LocalSky.current
+    val context = LocalContext.current
     var query by remember { mutableStateOf("") }
+    var showEgypt by remember { mutableStateOf(false) }
+    val egyptPreselect = remember(activeName) { EgyptDivisions.matchDisplayName(context, activeName) }
     val list = remember(query, activeName) {
         val base = if (LocationPresets.list.any { it.name == activeName }) LocationPresets.list
         else listOf(LocationPreset(activeName, activeLat, activeLon, activeZone)) + LocationPresets.list
@@ -466,6 +470,17 @@ fun LocationDialog(
         title = if (ar) "الموقع" else "Location",
         dismissLabel = if (ar) "إغلاق" else "Close",
     ) {
+        // Egypt first: the full governorate -> center -> village picker.
+        ChoiceRow(
+            label = if (ar) "محافظات مصر" else "Egypt governorates",
+            selected = false,
+            onClick = { showEgypt = true },
+            sublabel = if (ar) "اختر محافظتك ومركزك وقريتك" else "Pick your governorate, center and village",
+            leading = {
+                Icon(Icons.Filled.LocationOn, contentDescription = null, tint = sky.ink, modifier = Modifier.size(20.dp))
+            },
+        )
+        Spacer(Modifier.height(4.dp))
         TextField(
             value = query,
             onValueChange = { query = it },
@@ -499,6 +514,15 @@ fun LocationDialog(
                 onClick = { onPick(preset) },
             )
         }
+    }
+    if (showEgypt) {
+        EgyptLocationPickerDialog(
+            ar = ar,
+            lang = lang,
+            preselect = egyptPreselect,
+            onPick = { onPick(it) },
+            onDismiss = { showEgypt = false },
+        )
     }
 }
 

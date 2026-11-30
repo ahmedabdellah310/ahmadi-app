@@ -1,11 +1,12 @@
 package io.github.sammynashed.emran.ui.screens
 
+import android.app.DownloadManager
 import android.content.Intent
-import android.graphics.Matrix
 import android.net.Uri
-import android.view.TextureView
+import android.os.Environment
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -33,6 +37,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -41,32 +46,44 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
-import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import io.github.sammynashed.emran.data.posts.Post
 import io.github.sammynashed.emran.data.posts.PostMedia
 import io.github.sammynashed.emran.data.posts.PostMediaKind
 import io.github.sammynashed.emran.data.posts.PostsAudioPlayer
+import io.github.sammynashed.emran.data.posts.PostsUnread
 import io.github.sammynashed.emran.data.posts.fetchPosts
 import io.github.sammynashed.emran.data.posts.readCachedPosts
 import io.github.sammynashed.emran.ui.design.GlassButton
@@ -121,6 +138,9 @@ fun PostsScreen(onBack: () -> Unit) {
                 posts = fresh
                 loadError = false
                 showingCache = false
+                // The page is open, so everything on it is now read: the
+                // «جديد» badge in Settings clears.
+                PostsUnread.markSeen(context, fresh.firstOrNull()?.id)
             } catch (e: Exception) {
                 if (posts == null) {
                     loadError = true
@@ -138,11 +158,26 @@ fun PostsScreen(onBack: () -> Unit) {
     // Cache first: the saved list appears at once, then the network
     // refreshes it quietly in the background.
     LaunchedEffect(Unit) {
+        PostsUnread.ensureLoaded(context)
         readCachedPosts(context)?.let {
             posts = it
             showingCache = true
         }
         load(refresh = false)
+    }
+
+    // Live without refresh: a quiet re-fetch every 15 s merges new posts
+    // in. The list is keyed by post id, so the scroll position never
+    // resets when a row is added or changed; no exit/re-enter needed.
+    val postsSnapshot by rememberUpdatedState(posts)
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15_000)
+            runCatching { fetchPosts(context) }.onSuccess { fresh ->
+                if (fresh != postsSnapshot) posts = fresh
+                PostsUnread.markSeen(context, fresh.firstOrNull()?.id)
+            }
+        }
     }
 
     DisposableEffect(Unit) { onDispose { PostsAudioPlayer.stop() } }
@@ -262,22 +297,63 @@ private fun PostCard(post: Post, ar: Boolean, audioTick: Int, onAudioChange: () 
     }
 }
 
-/** Full-width picture inside the card. Coil loads it only when the row is visible (lazy). */
+/** Full-width picture inside the card. Coil loads it only when the row is visible (lazy).
+ * A tap opens it full-screen with pinch zoom (up to 5x, panning while zoomed). */
 @Composable
 private fun PostImage(url: String, ar: Boolean) {
+    var fullscreen by remember { mutableStateOf(false) }
     AsyncImage(
         model = url,
         contentDescription = if (ar) "صورة المنشور" else "Post image",
         contentScale = ContentScale.FillWidth,
         modifier = Modifier.fillMaxWidth()
             .heightIn(min = 160.dp)
-            .clip(RoundedCornerShape(14.dp)),
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { fullscreen = true },
     )
+    if (fullscreen) {
+        Dialog(
+            onDismissRequest = { fullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                var scale by remember { mutableFloatStateOf(1f) }
+                var offset by remember { mutableStateOf(Offset.Zero) }
+                AsyncImage(
+                    model = url,
+                    contentDescription = if (ar) "صورة المنشور" else "Post image",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        }
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val next = (scale * zoom).coerceIn(1f, 5f)
+                                scale = next
+                                offset = if (next <= 1f) Offset.Zero else offset + pan
+                            }
+                        },
+                )
+                IconButton(
+                    onClick = { fullscreen = false },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = if (ar) "إغلاق" else "Close", tint = Color.White)
+                }
+            }
+        }
+    }
 }
 
 /** Inline voice player: play/pause + seek bar + time, like Maknouni's AudioPlayer. */
 @Composable
 private fun PostAudio(url: String, ar: Boolean, tick: Int, onAudioChange: () -> Unit) {
+    val context = LocalContext.current
     val sky = LocalSky.current
     val isCurrent = PostsAudioPlayer.current == url
     val playing = isCurrent && PostsAudioPlayer.state == "playing"
@@ -318,18 +394,57 @@ private fun PostAudio(url: String, ar: Boolean, tick: Int, onAudioChange: () -> 
             },
             color = sky.inkSoft, fontSize = 12.sp,
         )
+        // Maknouni's AudioPlayer has a download button on the row: the
+        // system's DownloadManager saves it to Downloads and shows its
+        // own progress + completion, so the app needs no storage permission.
+        IconButton(onClick = { downloadPostMedia(context, url, ar) }) {
+            Icon(
+                Icons.Filled.Download,
+                contentDescription = if (ar) "تنزيل" else "Download",
+                tint = sky.inkSoft, modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
-/** Inline video player (Media3 ExoPlayer, already in the project). Created only on first tap, so a long list costs nothing until a video is played. */
+/** Saves a post's audio (or any media URL) to Downloads via DownloadManager. */
+private fun downloadPostMedia(context: android.content.Context, url: String, ar: Boolean) {
+    val fileName = url.substringBefore('?').substringBefore('#').substringAfterLast('/').takeIf { it.isNotBlank() }
+        ?: if (ar) "صوت-الأحمدي.mp3" else "alahmady-audio.mp3"
+    val request = DownloadManager.Request(Uri.parse(url))
+        .setTitle(fileName)
+        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+        .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+        .setAllowedOverMetered(true)
+        .setAllowedOverRoaming(false)
+    runCatching {
+        (context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+    }
+}
+
+/** Inline video player (Media3 ExoPlayer + PlayerView, the standard
+ * rendering path: PlayerView owns its SurfaceView, so frames show
+ * reliably where the hand-rolled TextureView stayed black on some
+ * phones). Created only on first tap, so a long list costs nothing
+ * until a video is played. If playback fails, the video can still be
+ * opened in the external browser.
+ *
+ * The look and behaviour follow Maknouni's VideoPlayer: a rounded black
+ * container, a big blue circular centre play button with a glow, an
+ * overlay (seek bar + mono current/total time + player label +
+ * fullscreen) that hides itself while playing, and a tap that plays /
+ * pauses and brings the controls back. */
 @Composable
 private fun PostVideo(url: String, ar: Boolean) {
     val context = LocalContext.current
     val sky = LocalSky.current
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
+    var isLoading by remember { mutableStateOf(false) }
     var progressTick by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf(false) }
+    var showControls by remember { mutableStateOf(true) }
+    var fullscreen by remember { mutableStateOf(false) }
     DisposableEffect(player) {
         onDispose { player?.release() }
     }
@@ -343,68 +458,202 @@ private fun PostVideo(url: String, ar: Boolean) {
     }
     // progressTick only exists to recompose the bar while playing.
     progressTick.let { }
+    // Auto-hide the overlay while playing, Maknouni-style (1.5 s after
+    // play starts or after any tap); pausing always brings it back.
+    LaunchedEffect(isPlaying, showControls) {
+        if (isPlaying && showControls) {
+            delay(1_500)
+            showControls = false
+        }
+    }
+    fun togglePlay() {
+        val p = current
+        when {
+            p == null -> {
+                val created = ExoPlayer.Builder(context).build().apply {
+                    addListener(object : Player.Listener {
+                        override fun onPlaybackStateChanged(state: Int) {
+                            if (state == Player.STATE_BUFFERING) isLoading = true
+                            if (state == Player.STATE_READY) isLoading = false
+                            if (state == Player.STATE_ENDED) { isPlaying = false; isLoading = false }
+                        }
+                        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                            failed = true; isPlaying = false; isLoading = false
+                        }
+                    })
+                    setMediaItem(
+                        MediaItem.Builder().setUri(url)
+                            .setMimeType(MimeTypes.VIDEO_MP4).build()
+                    )
+                    prepare()
+                    play()
+                }
+                player = created
+                isPlaying = true
+                isLoading = true
+                showControls = true
+            }
+            p.isPlaying -> { p.pause(); isPlaying = false; showControls = true }
+            else -> { p.play(); isPlaying = true; showControls = true }
+        }
+    }
+    val durationMs = runCatching { current?.duration ?: 0L }.getOrDefault(0L).coerceAtLeast(0L)
+    val positionMs = runCatching { current?.currentPosition ?: 0L }.getOrDefault(0L)
+    fun playerViewFactory(ctx: android.content.Context) = PlayerView(ctx).apply {
+        this.player = current
+        useController = false
+        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        isClickable = false
+    }
     Column(Modifier.fillMaxWidth()) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(14.dp)).background(Color.Black)
-                .clickable {
-                    if (current == null) {
-                        val p = ExoPlayer.Builder(context).build().apply {
-                            addListener(object : Player.Listener {
-                                override fun onPlaybackStateChanged(state: Int) {
-                                    if (state == Player.STATE_ENDED) isPlaying = false
-                                }
-                                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                                    failed = true; isPlaying = false
-                                }
-                            })
-                            setMediaItem(MediaItem.fromUri(url))
-                            prepare()
-                            play()
-                        }
-                        player = p
-                        isPlaying = true
-                    } else if (current.isPlaying) {
-                        current.pause(); isPlaying = false
-                    } else {
-                        current.play(); isPlaying = true
-                    }
-                },
+                .clickable { togglePlay() },
             contentAlignment = Alignment.Center,
         ) {
-            if (current != null) {
+            // One PlayerView owns the player at a time: the inline one
+            // steps aside while the fullscreen dialog shows, and
+            // re-attaches (update block) when the dialog closes.
+            if (current != null && !fullscreen) {
                 AndroidView(
-                    factory = { ctx -> TextureView(ctx).also { tv -> attachPostVideo(current, tv) } },
+                    factory = ::playerViewFactory,
+                    update = { it.player = current },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            if (!isPlaying) {
+            VideoOverlay(
+                isPlaying = isPlaying, isLoading = isLoading, showControls = showControls,
+                positionMs = positionMs, durationMs = durationMs, ar = ar,
+                hasPlayer = current != null,
+                onTogglePlay = { togglePlay() },
+                onSeek = { frac -> current?.seekTo((frac * durationMs).toLong()) },
+                onFullscreen = { fullscreen = true },
+            )
+        }
+        if (fullscreen && current != null) {
+            Dialog(
+                onDismissRequest = { fullscreen = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
                 Box(
-                    Modifier.size(56.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                    Modifier.fillMaxSize().background(Color.Black)
+                        .clickable { togglePlay() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+                    AndroidView(
+                        factory = ::playerViewFactory,
+                        update = { it.player = current },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    VideoOverlay(
+                        isPlaying = isPlaying, isLoading = isLoading, showControls = showControls,
+                        positionMs = positionMs, durationMs = durationMs, ar = ar,
+                        hasPlayer = true,
+                        onTogglePlay = { togglePlay() },
+                        onSeek = { frac -> current?.seekTo((frac * durationMs).toLong()) },
+                        onFullscreen = null,
+                    )
                 }
             }
         }
-        val durationMs = runCatching { current?.duration ?: 0L }.getOrDefault(0L).coerceAtLeast(0L)
-        val positionMs = runCatching { current?.currentPosition ?: 0L }.getOrDefault(0L)
-        if (current != null && durationMs > 0) {
+        if (failed) {
             Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Slider(
-                    value = (positionMs.toFloat() / durationMs).coerceIn(0f, 1f),
-                    onValueChange = { frac -> current.seekTo((frac * durationMs).toLong()) },
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(8.dp))
                 Text(
-                    "${mmss((positionMs / 1000).toInt(), ar)} / ${mmss((durationMs / 1000).toInt(), ar)}",
-                    color = sky.inkSoft, fontSize = 12.sp,
+                    if (ar) "تعذّر تشغيل الفيديو" else "Couldn't play the video",
+                    color = sky.inkSoft, fontSize = 12.sp, modifier = Modifier.weight(1f),
+                )
+                Text(
+                    if (ar) "فتح في المتصفح" else "Open in browser",
+                    color = sky.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                 )
             }
         }
-        if (failed) {
-            Text(if (ar) "تعذّر تشغيل الفيديو" else "Couldn't play the video", color = sky.inkSoft, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+/**
+ * The video overlay, Maknouni-style, shared by the inline player and
+ * the fullscreen dialog: a big blue glowing centre play button while
+ * paused, and a bottom bar (seek bar, mono current/total time, player
+ * label, fullscreen button) that hides itself while playing. It is a
+ * BoxScope extension because the bottom bar aligns to the video's
+ * bottom edge. The bottom bar consumes its own taps so they never
+ * reach the video's play/pause tap underneath.
+ */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.VideoOverlay(
+    isPlaying: Boolean,
+    isLoading: Boolean,
+    showControls: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    ar: Boolean,
+    hasPlayer: Boolean,
+    onTogglePlay: () -> Unit,
+    onSeek: (Float) -> Unit,
+    onFullscreen: (() -> Unit)?,
+) {
+    if (isLoading) {
+        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(40.dp))
+    } else if (!isPlaying) {
+        Box(
+            Modifier.size(64.dp)
+                .shadow(16.dp, CircleShape, ambientColor = Color(0xFF3B82F6), spotColor = Color(0xFF3B82F6))
+                .background(Color(0xFF3B82F6), CircleShape)
+                .clickable { onTogglePlay() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(34.dp))
+        }
+    }
+    if (hasPlayer && durationMs > 0 && (showControls || !isPlaying)) {
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .clickable { /* the bar handles its own taps */ }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Slider(
+                value = (positionMs.toFloat() / durationMs).coerceIn(0f, 1f),
+                onValueChange = onSeek,
+                colors = SliderDefaults.colors(
+                    thumbColor = Color(0xFF3B82F6),
+                    activeTrackColor = Color(0xFF3B82F6),
+                    inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onTogglePlay, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp),
+                    )
+                }
+                Text(mmss((positionMs / 1000).toInt(), ar), color = Color(0xFF3B82F6), fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                Text(" / ", color = Color.White.copy(alpha = 0.3f), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                Text(mmss((durationMs / 1000).toInt(), ar), color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "الأحمدي HD Player",
+                    color = Color.White.copy(alpha = 0.5f), fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                )
+                if (onFullscreen != null) {
+                    IconButton(onClick = onFullscreen, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Filled.Fullscreen, contentDescription = if (ar) "ملء الشاشة" else "Fullscreen", tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
         }
     }
 }
@@ -430,21 +679,4 @@ private fun PostLink(url: String, ar: Boolean) {
         Spacer(Modifier.width(8.dp))
         Text(if (ar) "فتح الرابط" else "Open link", color = sky.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
-}
-
-/** Plays [player] into [view] filling it like centre-crop — copied from QuranVideoScreen.attachCropped (TextureView alone would stretch the picture). */
-private fun attachPostVideo(player: ExoPlayer, view: TextureView) {
-    player.setVideoTextureView(view)
-    fun apply(size: VideoSize) {
-        val vw = view.width.toFloat(); val vh = view.height.toFloat()
-        if (size.width == 0 || size.height == 0 || vw == 0f || vh == 0f) return
-        val videoAspect = size.width * size.pixelWidthHeightRatio / size.height
-        val viewAspect = vw / vh
-        val (sx, sy) = if (videoAspect > viewAspect) (videoAspect / viewAspect) to 1f else 1f to (viewAspect / videoAspect)
-        view.setTransform(Matrix().apply { setScale(sx, sy, vw / 2f, vh / 2f) })
-    }
-    player.addListener(object : Player.Listener {
-        override fun onVideoSizeChanged(videoSize: VideoSize) = apply(videoSize)
-    })
-    view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> apply(player.videoSize) }
 }

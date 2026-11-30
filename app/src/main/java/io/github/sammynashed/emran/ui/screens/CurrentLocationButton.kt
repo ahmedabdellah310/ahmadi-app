@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Geocoder
+import io.github.sammynashed.emran.data.EgyptDivisions
 import io.github.sammynashed.emran.data.LocationPresets
 import android.location.LocationManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -267,7 +268,7 @@ fun CurrentLocationButton(
     }
 }
 
-private fun hasLocationPermission(context: Context): Boolean =
+internal fun hasLocationPermission(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
         PackageManager.PERMISSION_GRANTED ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -309,10 +310,19 @@ internal fun reverseGeocode(context: Context, lat: Double, lon: Double): String?
     @Suppress("DEPRECATION")
     val results = Geocoder(context, Locale.getDefault()).getFromLocation(lat, lon, 1)
     val address = results?.firstOrNull()
-    listOfNotNull(
-        address?.locality ?: address?.subAdminArea ?: address?.adminArea,
-        address?.countryName
-    ).joinToString(", ").ifBlank { null }
+    // In Egypt the bundled divisions know villages: prefer "village، center، governorate"
+    // over the geocoder's bare locality. The default-locale geocoder may answer in
+    // English, whose transliterations cannot match the Arabic dataset, so a miss is
+    // retried with an Arabic-locale geocoder before falling back to the old wording.
+    EgyptDivisions.matchAddress(
+        context, address?.adminArea, address?.subAdminArea, address?.locality,
+    )?.takeIf { it.village != null || it.center != null }?.displayName()
+        ?: EgyptDivisions.matchFromGeocoderAr(context, lat, lon)
+            ?.takeIf { it.village != null || it.center != null }?.displayName()
+        ?: listOfNotNull(
+            address?.locality ?: address?.subAdminArea ?: address?.adminArea,
+            address?.countryName
+        ).joinToString(", ").ifBlank { null }
     } catch (e: Exception) {
         null
     }

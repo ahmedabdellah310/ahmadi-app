@@ -46,6 +46,19 @@ object MushafTapPrefs {
     private const val PREFS = "mushaf_tap_prefs"
     private const val KEY_MODE = "tap_mode"
     private const val KEY_READ = "tap_reads_ayah"
+    private const val KEY_WORD_BY_WORD = "word_by_word_enabled"
+
+    /**
+     * Whether tapping a word pronounces it word by word. The page's word
+     * audio is downloaded on first use and cached in the app's files, so it
+     * then plays offline. Default on (the existing behaviour).
+     */
+    fun wordByWordEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_WORD_BY_WORD, true)
+
+    fun saveWordByWordEnabled(context: Context, value: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_WORD_BY_WORD, value).apply()
+    }
 
     fun mode(context: Context): TapMode {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MODE, null)
@@ -83,6 +96,8 @@ fun MushafTapSettingsSection(
     onTapModeChange: (MushafTapPrefs.TapMode) -> Unit,
     tapReadsAyah: Boolean,
     onTapReadsChange: (Boolean) -> Unit,
+    wordByWord: Boolean = true,
+    onWordByWordChange: (Boolean) -> Unit = {},
 ) {
     val ar = lang == "ar"
     val context = LocalContext.current
@@ -185,6 +200,45 @@ fun MushafTapSettingsSection(
             Switch(
                 checked = tapReadsAyah,
                 onCheckedChange = onTapReadsChange,
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = theme.ornament,
+                    checkedThumbColor = theme.backgroundColor,
+                    uncheckedTrackColor = ink.copy(alpha = 0.18f),
+                    uncheckedThumbColor = ink.copy(alpha = 0.7f),
+                ),
+            )
+        }
+
+        // Word-by-word pronunciation: the page's word audio is downloaded
+        // on first use and cached in the app's files, so it then plays
+        // offline. Off means a word tap falls through to the whole ayah.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(card)
+                .border(1.dp, ink.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (ar) "النطق كلمة بكلمة" else "Word-by-word pronunciation",
+                    color = ink,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = if (ar) "صوت كل كلمة يُنزَّل عند أول استخدام للصفحة ويُحفظ، فيعمل دون إنترنت بعدها"
+                    else "Each page's word audio downloads on first use and is kept, so it plays offline after that",
+                    color = ink.copy(alpha = 0.6f),
+                    fontSize = 12.sp,
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = wordByWord,
+                onCheckedChange = onWordByWordChange,
                 colors = SwitchDefaults.colors(
                     checkedTrackColor = theme.ornament,
                     checkedThumbColor = theme.backgroundColor,

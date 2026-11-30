@@ -428,6 +428,18 @@ fun HelpChatScreen(onBack: () -> Unit) {
         }
     }
 
+    // While this screen is composed, heartbeat so the background sync
+    // worker knows a reply arriving now is already being seen, and never
+    // notifies for it. Stops the moment the user leaves the chat, so
+    // replies after that do notify. (The 2 s poll loop in the ViewModel
+    // already keeps the list live while the chat is open.)
+    LaunchedEffect(Unit) {
+        while (true) {
+            io.github.sammynashed.emran.service.HelpChatSeen.markOpen(context)
+            delay(5_000)
+        }
+    }
+
     var text by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<HelpChatMessageEntity?>(null) }
     var sheetMessage by remember { mutableStateOf<HelpChatMessageEntity?>(null) }

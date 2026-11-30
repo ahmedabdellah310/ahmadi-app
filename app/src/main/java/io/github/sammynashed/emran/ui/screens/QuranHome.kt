@@ -299,35 +299,9 @@ fun QuranHomePage(
                                     Icon(Icons.Filled.PlayArrow, if (ar) "متابعة" else "Continue", tint = sky.ink, modifier = Modifier.size(28.dp))
                                 }
                             }
-                            if (khatmah != null) {
-                                // The khatmah as 30 small segments, one per juz, each filled as far as it has been read.
-                                // Tapping it opens my khatmah's garden.
-                                Spacer(Modifier.height(18.dp))
-                                Column(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                        .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onOpenMyKhatmah() }
-                                        .padding(vertical = 4.dp),
-                                ) {
-                                    Row(Modifier.fillMaxWidth().height(6.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        (0 until 30).forEach { j ->
-                                            val f = juzRead.getOrNull(j) ?: 0f
-                                            Box(Modifier.weight(1f).fillMaxHeight().clip(CircleShape).background(sky.ink.copy(alpha = 0.14f))) {
-                                                if (f > 0f) Box(Modifier.fillMaxWidth(f.coerceIn(0f, 1f)).fillMaxHeight().clip(CircleShape).background(sky.ink.copy(alpha = if (f >= 0.999f) 1f else 0.6f)))
-                                            }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(8.dp))
-                                    val doneJuz = juzRead.count { it >= 0.999f }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            if (ar) "ختمتي: ${khatmah.pages} من ${khatmah.totalPages} صفحة" + (if (doneJuz > 0) " · أُتمّ $doneJuz من ٣٠ جزءاً" else "")
-                                            else "My khatmah: ${khatmah.pages} of ${khatmah.totalPages} pages" + (if (doneJuz > 0) " · $doneJuz of 30 juz" else ""),
-                                            color = sky.inkSoft, fontSize = 13.sp, modifier = Modifier.weight(1f),
-                                        )
-                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = sky.inkSoft, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            }
+                            // «ختمتي» was removed here (the entry to the group
+                            // khatmah garden): the button is gone, the stored
+                            // khatmah data and the garden screens are untouched.
                         }
                     }
                 }

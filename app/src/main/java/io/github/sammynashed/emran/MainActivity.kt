@@ -92,6 +92,9 @@ class MainActivity : ComponentActivity() {
         }
         io.github.sammynashed.emran.data.TimeFormat.ensureLoaded(this)
         runCatching { io.github.sammynashed.emran.service.BootReceiver.ensureDaily(applicationContext) }
+        // Background sync for the help chat + posts (local notifications for
+        // new posts and new assistant replies; no FCM). Keeps any existing schedule.
+        runCatching { io.github.sammynashed.emran.service.BackgroundSyncWorker.schedule(applicationContext) }
         runCatching { io.github.sammynashed.emran.service.AdhkarReminders.scheduleAll(applicationContext) }
         runCatching { io.github.sammynashed.emran.service.MissionReminders.scheduleAll(applicationContext) }
         runCatching { io.github.sammynashed.emran.data.audio.Reciters.ensureLoaded(applicationContext) }
@@ -217,7 +220,7 @@ class MainActivity : ComponentActivity() {
                             (currentRoute == "home" && activeTabRoute == "quran" &&
                                 quranState !is io.github.sammynashed.emran.ui.viewmodel.QuranUiState.SuccessVerses) ||
                             (currentRoute == "home" && activeTabRoute == "finetune") ||
-                            currentRoute == "prayer_times" || currentRoute == "calendar" || currentRoute == "reciters" || currentRoute == "quran_player" || currentRoute == "compass" ||
+                            currentRoute == "prayer_times" || currentRoute == "calendar" || currentRoute == "reciters" || currentRoute == "quran_player" || currentRoute == "compass" || currentRoute == "posts" || currentRoute == "help_chat" ||
                             currentRoute == "dhikr" || currentRoute?.startsWith("ayah/") == true || currentRoute == "ayah_pick" ||
                             currentRoute == "testers" || currentRoute?.startsWith("quran_video") == true || currentRoute == "adhan_behavior" || currentRoute == "storage" || currentRoute == "prayer_status" || currentRoute == "floating_dhikr" || currentRoute == "floating_dhikr_pick" || currentRoute == "calculation" || currentRoute == "reliable_alerts" || currentRoute == "adhkar" || currentRoute?.startsWith("adhkar_category/") == true ||
                             currentRoute?.startsWith("adhkar_detail/") == true ||
