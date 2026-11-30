@@ -126,7 +126,10 @@ fun RadioScreen(lang: String, onBack: () -> Unit) {
         val raw = cachedApi(ctx, "radios", "https://www.mp3quran.net/api/v3/radios?language=${if (ar) "ar" else "eng"}", refresh)
         if (raw == null) { note = if (ar) "تحتاج إنترنت لأول تحميل للقائمة" else "Needs internet the first time"; radios = emptyList(); return }
         val a = JSONObject(raw).getJSONArray("radios")
-        radios = (0 until a.length()).map { Radio(a.getJSONObject(it).getString("name"), a.getJSONObject(it).getString("url")) }.filter { it.url.startsWith("https") }
+        val api = (0 until a.length()).map { Radio(a.getJSONObject(it).getString("name"), a.getJSONObject(it).getString("url")) }.filter { it.url.startsWith("https") }
+        // إذاعة القرآن الكريم بالقاهرة — not in the mp3quran.net list, so it is pinned first (live stream verified 2026-11-30).
+        val cairo = Radio("إذاعة القرآن الكريم بالقاهرة", "https://stream.radiojar.com/8s5u5tpdtwzuv")
+        radios = listOf(cairo) + api.filter { it.url != cairo.url }
     }
     androidx.compose.runtime.LaunchedEffect(Unit) { load(false) }
     CompositionLocalProvider(LocalLayoutDirection provides if (ar) LayoutDirection.Rtl else LayoutDirection.Ltr) {

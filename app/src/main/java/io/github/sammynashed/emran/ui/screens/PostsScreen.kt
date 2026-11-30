@@ -81,6 +81,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
@@ -262,16 +265,27 @@ fun PostsScreen(onBack: () -> Unit) {
     // Live without refresh: a quiet re-fetch every 15 s merges new posts
     // in. The list is keyed by post id, so the scroll position never
     // resets when a row is added or changed; no exit/re-enter needed.
+    //
+    // ONLY while RESUMED: a plain LaunchedEffect keeps running when the
+    // app is backgrounded — Home / lock screen keeps the composition, so
+    // this loop kept fetching and calling markSeen() from the background.
+    // Every new post was marked seen within 15 s of arriving, before the
+    // worker ever saw it, so no new-post notification (and no «جديد»
+    // badge) ever appeared. repeatOnLifecycle suspends the loop the
+    // moment the screen stops being resumed.
     val postsSnapshot by rememberUpdatedState(posts)
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(15_000)
-            runCatching { fetchPosts(context) }.onSuccess { fresh ->
-                if (fresh != postsSnapshot) posts = fresh
-                // Fresh server counts are authoritative (see load()).
-                likeDelta = emptyMap()
-                commentDelta = emptyMap()
-                PostsUnread.markSeen(context, fresh.firstOrNull()?.id)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(15_000)
+                runCatching { fetchPosts(context) }.onSuccess { fresh ->
+                    if (fresh != postsSnapshot) posts = fresh
+                    // Fresh server counts are authoritative (see load()).
+                    likeDelta = emptyMap()
+                    commentDelta = emptyMap()
+                    PostsUnread.markSeen(context, fresh.firstOrNull()?.id)
+                }
             }
         }
     }

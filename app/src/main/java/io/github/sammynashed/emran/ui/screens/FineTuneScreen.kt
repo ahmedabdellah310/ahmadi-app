@@ -36,10 +36,6 @@ import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.BugReport
-import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.Group
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -107,7 +103,6 @@ fun FineTuneScreen(
     val haptic = LocalHapticFeedback.current
 
     val offsets by viewModel.offsets.collectAsState()
-    val activeThemePreset by viewModel.themePreset.collectAsState()
     val activeLocationName by viewModel.locationName.collectAsState()
     val activeLat by viewModel.latitude.collectAsState()
     val activeLon by viewModel.longitude.collectAsState()
@@ -115,7 +110,6 @@ fun FineTuneScreen(
     val activeMethod by viewModel.calculationMethod.collectAsState()
     val activeSchool by viewModel.asrSchool.collectAsState()
     val activeHighLatRule by viewModel.highLatitudeRule.collectAsState()
-    val activeThemeMode by viewModel.themeMode.collectAsState()
     val currentAdhanFromFlow by viewModel.defaultAdhanSound.collectAsState()
     val health = rememberNotificationHealth()
 
@@ -184,39 +178,6 @@ fun FineTuneScreen(
         )
     }
 
-    val themeModes = remember(lang) {
-        listOf(
-            "DARK" to if (lang == "ar") "داكن" else "Dark",
-            "LIGHT" to if (lang == "ar") "فاتح" else "Light",
-            "SYSTEM" to if (lang == "ar") "حسب النظام" else "Follow system"
-        )
-    }
-
-    val themePresetsList = remember(lang) {
-        listOf(
-            "EXPRESSIVE" to if (lang == "ar") "المعبّر الملون" else "Expressive",
-            "BLACK_STONE" to if (lang == "ar") "الحجر الأسود" else "The Black Stone",
-            "COSMIC" to if (lang == "ar") "الكون الكويكب" else "Cosmic Noir",
-            "TEAL" to if (lang == "ar") "البحر الفيروزي" else "Midnight Teal",
-            "ROSE" to if (lang == "ar") "الورد الشفقي" else "Sunset Rose",
-            "GOLDEN" to if (lang == "ar") "الواحة الذهبية" else "Golden Oasis",
-            "EMERALD" to if (lang == "ar") "الزمرد الصافي" else "Ice Emerald",
-            "OCEAN" to if (lang == "ar") "بحر الهادئ" else "Pacific Sea",
-            "AMYTHIST" to if (lang == "ar") "الجمشت البنفسجي" else "Velvet Amethyst",
-            "SUNFIRE" to if (lang == "ar") "الوهج الشمسي" else "Solar Flare",
-            "SAPPHIRE" to if (lang == "ar") "الياقوت الأزرق" else "Neon Sapphire",
-            "LAVENDER" to if (lang == "ar") "الخزامى الريفي" else "Lavender Field",
-            "MINT" to if (lang == "ar") "النعناع الجليدي" else "Polar Glacier",
-            "FOREST" to if (lang == "ar") "صنوبر الغابة" else "Pine Evergreen",
-            "BLOOD_MOON" to if (lang == "ar") "قمر الدم الأحمر" else "Crimson Moon",
-            "MONOCHROME" to if (lang == "ar") "الأردواز الأحادي" else "Pure Slate",
-            "SAKURA" to if (lang == "ar") "الساكورا الوردية" else "Tokyo Sakura",
-            "NEBULA" to if (lang == "ar") "السديم الساطع" else "Nebula Spark",
-            "DESERT" to if (lang == "ar") "صحراء النفوذ" else "Sahara Nomad",
-            "AURORA" to if (lang == "ar") "الشفق المضيء" else "Boreal Lights"
-        )
-    }
-
     // The page: everything that matters is on one screen, nothing to hunt for. Frequent things
     // (the adhan, the language) are one tap or fewer; the rest sit in four short groups.
     val sky = LocalSky.current
@@ -224,9 +185,10 @@ fun FineTuneScreen(
     Box(
         modifier = modifier.fillMaxSize()
     ) {
-        // Settings is a hub that never scrolls: a fixed grid of cards, each showing where it stands.
-        // New features go INSIDE a card's page, never as new rows here, so this screen always fits.
-        // (Room for 8 cards; the grid shrinks its cards rather than ever scrolling.)
+        // v2.6.0: the hub scrolls, so the developer section at the
+        // bottom is always reachable (it used to be cut off behind the
+        // bottom nav). New features go INSIDE a card's page, never as
+        // new rows here.
         val adhanLabel = when (currentAdhanFromFlow) {
             "AL_AQSA" -> if (ar) "المسجد الأقصى" else "Al-Aqsa"
             "MAKKAH" -> if (ar) "مكة المكرمة" else "Makkah"
@@ -269,8 +231,11 @@ fun FineTuneScreen(
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             when (page) {
+                // v2.6.0: the hub SCROLLS (it never did) so the developer
+                // section at the bottom is always reachable, and the bottom
+                // padding clears the bottom navigation bar.
                 null -> Column(
-                    Modifier.fillMaxSize().padding(horizontal = Space.screen).padding(bottom = 104.dp),
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Space.screen).padding(bottom = 120.dp),
                 ) {
                     Text(
                         text = if (ar) "الإعدادات" else "Settings",
@@ -341,13 +306,6 @@ fun FineTuneScreen(
                         )
                         GlassDivider()
                         SettingsRow(
-                            icon = Icons.Outlined.Palette,
-                            title = if (ar) "المظهر" else "Appearance",
-                            value = if (ar) "الثيم والخلفية والشكل" else "Theme, background and shape",
-                            onClick = { settingsPage = "appearance" },
-                        )
-                        GlassDivider()
-                        SettingsRow(
                             icon = Icons.Outlined.Public,
                             title = if (ar) "موقع الأحمدي" else "Alahmady website",
                             value = if (ar) "افتح الموقع" else "Open the website",
@@ -380,31 +338,9 @@ fun FineTuneScreen(
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = sky.inkSoft, modifier = Modifier.size(22.dp))
                             },
                         )
-                        GlassDivider()
-                        // The bot and the Facebook page, next to the assistant
-                        // entry (same pattern as DeveloperCard: external browser).
-                        SettingsRow(
-                            icon = Icons.Outlined.Send,
-                            title = if (ar) "البوت على تيليجرام" else "Telegram bot",
-                            value = if (ar) "افتح البوت" else "Open the bot",
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/ahmedabdellah310_bot")))
-                                }
-                            },
-                        )
-                        GlassDivider()
-                        SettingsRow(
-                            icon = Icons.Outlined.Group,
-                            title = if (ar) "صفحة فيسبوك" else "Facebook page",
-                            value = if (ar) "افتح الصفحة" else "Open the page",
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com/share/1bzDtsm17e/")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                }
-                            },
-                        )
-                        GlassDivider()
+                        // v2.6.0: the bot + Facebook buttons live ONLY inside
+                        // the developer card under the developer's photo —
+                        // the standalone rows are gone.
                         SettingsRow(
                             icon = Icons.Outlined.Article,
                             title = if (ar) "المنشورات" else "Posts",
@@ -549,102 +485,6 @@ fun FineTuneScreen(
                             onClick = onOpenStorage,
                         )
                     }
-                }
-
-                "appearance" -> SettingsSubPage(
-                    title = if (ar) "المظهر" else "Appearance",
-                    subtitle = if (ar) "الثيم والخلفية والشكل" else "Theme, background and shape",
-                    onBack = { settingsPage = null },
-                ) {
-                    // Theme mode + background: the pickers that used to live
-                    // only on the "app" page (mode was dead code until now).
-                    GlassGroup {
-                        SettingsRow(
-                            icon = Icons.Outlined.DarkMode,
-                            minHeight = 50.dp,
-                            title = if (ar) "الوضع" else "Mode",
-                            onClick = null,
-                            trailing = {
-                                GlassSegmented(
-                                    options = themeModes,
-                                    selectedKey = activeThemeMode,
-                                    onSelect = { viewModel.setThemeMode(it) },
-                                    modifier = Modifier.width(segW(230)),
-                                )
-                            },
-                        )
-                        GlassDivider()
-                        SettingsRow(
-                            icon = Icons.Outlined.WbTwilight,
-                            minHeight = 50.dp,
-                            title = if (ar) "الخلفية" else "Background",
-                            onClick = null,
-                            trailing = {
-                                GlassSegmented(
-                                    options = listOf("live" to (if (ar) "حيّة" else "Live"), "calm" to (if (ar) "هادئة" else "Calm"))
-                                        .let { if (ar) it.reversed() else it },
-                                    selectedKey = if (io.github.sammynashed.emran.ui.design.SkySettings.calm) "calm" else "live",
-                                    onSelect = { io.github.sammynashed.emran.ui.design.SkySettings.set(context, it == "calm") },
-                                    modifier = Modifier.width(segW(if (ar) 172 else 150)),
-                                )
-                            },
-                        )
-                    }
-                    Spacer(Modifier.height(Space.md))
-                    GlassSectionLabel(if (ar) "الشكل" else "SHAPE")
-                    GlassGroup {
-                        // Glass style: how the panels bend the sky behind
-                        // them. Saved, so it survives a restart (unlike the
-                        // debug switch); "تلقائي" lets the phone decide.
-                        val glassStyle = io.github.sammynashed.emran.ui.design.SkySettings.glassStyle
-                        listOf(
-                            "AUTO" to (if (ar) "تلقائي" else "Auto"),
-                            "LENS" to (if (ar) "عدسة" else "Lens"),
-                            "BLUR" to (if (ar) "ضبابي" else "Blurred"),
-                            "FLAT" to (if (ar) "مسطّح" else "Flat"),
-                        ).forEachIndexed { i, (key, label) ->
-                            if (i > 0) GlassDivider()
-                            SettingsRow(
-                                icon = Icons.Default.Layers,
-                                minHeight = 50.dp,
-                                title = label,
-                                onClick = {
-                                    io.github.sammynashed.emran.ui.design.SkySettings.setGlassStyle(
-                                        context,
-                                        if (key == "AUTO") null
-                                        else io.github.sammynashed.emran.ui.design.GlassTier.valueOf(key),
-                                    )
-                                },
-                                trailing = {
-                                    val selected = if (key == "AUTO") glassStyle == null else glassStyle?.name == key
-                                    if (selected) Icon(Icons.Filled.Check, contentDescription = null, tint = sky.ink, modifier = Modifier.size(22.dp))
-                                },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(Space.md))
-                    GlassSectionLabel(if (ar) "لون التطبيق" else "APP COLOUR")
-                    GlassGroup {
-                        themePresetsList.forEachIndexed { i, (key, label) ->
-                            if (i > 0) GlassDivider()
-                            SettingsRow(
-                                icon = Icons.Outlined.Palette,
-                                minHeight = 50.dp,
-                                title = label,
-                                onClick = { viewModel.setThemePreset(key) },
-                                trailing = {
-                                    if (activeThemePreset == key) Icon(Icons.Filled.Check, contentDescription = null, tint = sky.ink, modifier = Modifier.size(22.dp))
-                                },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(Space.md))
-                    Text(
-                        if (ar) "الافتراضي دائماً «الأردواز الأحادي» (Pure Slate): عند كل تشغيل جديد يعود إليه التطبيق تلقائياً."
-                        else "The default is always Pure Slate: every fresh launch returns to it.",
-                        color = sky.inkSoft, fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
                 }
 
                 else -> SettingsSubPage(

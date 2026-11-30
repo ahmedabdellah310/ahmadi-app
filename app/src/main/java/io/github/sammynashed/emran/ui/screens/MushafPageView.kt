@@ -310,7 +310,9 @@ fun MushafPageView(
                     }
                 }
 
-                PageNumber(pageNumber.toArabic(arabicDigits), ornament, stripH)
+                // v2.6.0: the folio strip names the page out of the whole
+                // Mushaf — «صفحة ٢٨ من ٦٠٤» — and follows the page as it turns.
+                PageNumber("صفحة ${pageNumber.toArabic(arabicDigits)} من ${604.toArabic(arabicDigits)}", ornament, stripH)
             }
         }
     }

@@ -34,8 +34,11 @@ object PostsUnread {
     /**
      * Compares a fresh list against what the user last saw.
      * Returns true when there are posts newer than the last seen one (and
-     * sets the badge); false otherwise. The baseline is only moved by
-     * [markSeen], never here, so a background fetch cannot clear the badge.
+     * sets the badge); false otherwise. The baseline moves here as well as
+     * in [markSeen]: otherwise the worker would notify for the same newest
+     * post again on every 15-minute run until the page is opened. The
+     * badge is the separate KEY_UNREAD flag, so it still stays up until
+     * the user actually opens the page.
      */
     fun noteFreshList(context: Context, posts: List<Post>): Boolean {
         val latest = posts.firstOrNull()?.id ?: return false
@@ -47,7 +50,7 @@ object PostsUnread {
             return false
         }
         if (latest == lastSeen) return false
-        p.edit().putBoolean(KEY_UNREAD, true).apply()
+        p.edit().putBoolean(KEY_UNREAD, true).putString(KEY_LAST_SEEN_ID, latest).apply()
         _hasUnread.value = true
         return true
     }

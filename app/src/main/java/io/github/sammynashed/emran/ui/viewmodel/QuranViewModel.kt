@@ -38,9 +38,6 @@ class QuranViewModel(application: Application) : AndroidViewModel(application) {
     private val _isPaginatedMode = MutableStateFlow<Boolean>(prefs.getBoolean("is_paginated_mode", true))
     val isPaginatedMode: StateFlow<Boolean> = _isPaginatedMode
 
-    private val _isContinuousMode = MutableStateFlow<Boolean>(prefs.getBoolean("is_continuous_mode", false))
-    val isContinuousMode: StateFlow<Boolean> = _isContinuousMode
-
     private val _allChapters = MutableStateFlow<List<QuranChapter>>(emptyList())
     val allChapters: StateFlow<List<QuranChapter>> = _allChapters
 
@@ -51,16 +48,6 @@ class QuranViewModel(application: Application) : AndroidViewModel(application) {
     fun setPaginatedMode(isPaginated: Boolean) {
         prefs.edit().putBoolean("is_paginated_mode", isPaginated).apply()
         _isPaginatedMode.value = isPaginated
-    }
-
-    fun setContinuousMode(enabled: Boolean) {
-        prefs.edit().putBoolean("is_continuous_mode", enabled).apply()
-        _isContinuousMode.value = enabled
-        // If we are currently reading a Surah, reload it with the new mode
-        val state = _uiState.value
-        if (state is QuranUiState.SuccessVerses) {
-            loadSurah(state.chapter)
-        }
     }
 
     /** The first chapter-list load; opening a surah from outside waits for it so it can't land after (and replace) the surah. */
@@ -107,22 +94,14 @@ class QuranViewModel(application: Application) : AndroidViewModel(application) {
                     _allChapters.value = chapters
                 }
 
-                val isContinuous = _isContinuousMode.value
+                // v2.6.0: the Mushaf is always one continuous 604-page
+                // sequence — every load carries all 114 surahs, so swiping
+                // past a surah's last page opens the next surah's first.
                 val versesList = mutableListOf<QuranVerse>()
-
-                if (isContinuous) {
-                    // Load all chapters for continuous reading across the whole Quran
-                    for (chap in chapters) {
-                        val response = repository.getSurahVerses(chap.id)
-                        val enriched = response.verses.map { verse ->
-                            verse.copy(chapterId = chap.id, chapterName = chap.name)
-                        }
-                        versesList.addAll(enriched)
-                    }
-                } else {
-                    val response = repository.getSurahVerses(chapter.id)
+                for (chap in chapters) {
+                    val response = repository.getSurahVerses(chap.id)
                     val enriched = response.verses.map { verse ->
-                        verse.copy(chapterId = chapter.id, chapterName = chapter.name)
+                        verse.copy(chapterId = chap.id, chapterName = chap.name)
                     }
                     versesList.addAll(enriched)
                 }

@@ -146,7 +146,17 @@ class BackgroundSyncWorker(appContext: Context, params: WorkerParameters) :
         if (newestBot.createdAtMillis <= lastNotified) return
         // The chat screen heartbeats while it is open; a reply newer than
         // the heartbeat (plus a grace window) arrived while the user was away.
-        if (newestBot.createdAtMillis <= HelpChatSeen.lastOpenMs(context) + OPEN_GRACE_MS) {
+        // The heartbeat must ALSO be fresh (within OPEN_RECENCY_MS of now):
+        // a stale heartbeat only means the screen *was* open once, and
+        // suppressing on it would swallow a reply the user never saw
+        // (the heartbeat used to keep firing from the background — see
+        // HelpChatScreen — so a reply that arrived hours after the user
+        // left still looked "seen", and was then marked notified below,
+        // losing the notification permanently).
+        val lastOpen = HelpChatSeen.lastOpenMs(context)
+        val chatOpenNow = lastOpen > 0L &&
+            System.currentTimeMillis() - lastOpen <= OPEN_RECENCY_MS
+        if (chatOpenNow && newestBot.createdAtMillis <= lastOpen + OPEN_GRACE_MS) {
             HelpChatSeen.setLastNotifiedBotAt(context, newestBot.createdAtMillis)
             return
         }
@@ -165,6 +175,8 @@ class BackgroundSyncWorker(appContext: Context, params: WorkerParameters) :
         const val NOTIF_POSTS_ID = 9201
         const val NOTIF_REPLY_ID = 9202
         private const val OPEN_GRACE_MS = 10_000L
+        /** A heartbeat older than this means the chat is not open now. */
+        private const val OPEN_RECENCY_MS = 30_000L
         private const val UNIQUE_NAME = "ahmadi_background_sync"
 
         /** Every 15 minutes (the platform minimum), only when online. Keeps any existing schedule. */

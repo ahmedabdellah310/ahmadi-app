@@ -101,6 +101,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -433,10 +436,20 @@ fun HelpChatScreen(onBack: () -> Unit) {
     // notifies for it. Stops the moment the user leaves the chat, so
     // replies after that do notify. (The 2 s poll loop in the ViewModel
     // already keeps the list live while the chat is open.)
-    LaunchedEffect(Unit) {
-        while (true) {
-            io.github.sammynashed.emran.service.HelpChatSeen.markOpen(context)
-            delay(5_000)
+    //
+    // ONLY while RESUMED: a plain LaunchedEffect keeps running when the
+    // app is backgrounded — Home / lock screen keeps the composition, so
+    // the heartbeat kept firing from the background and told the worker
+    // every reply was already seen. The worker then marked the reply as
+    // notified and no notification ever arrived for it. repeatOnLifecycle
+    // suspends this loop the moment the screen stops being resumed.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                io.github.sammynashed.emran.service.HelpChatSeen.markOpen(context)
+                delay(5_000)
+            }
         }
     }
 
