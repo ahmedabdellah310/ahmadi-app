@@ -91,7 +91,7 @@ jobs:
           EOF
           echo "storePassword=$STORE_PASSWORD" >> $SRC_DIR/app/keystore.properties
           echo "keyAlias=$KEY_ALIAS" >> $SRC_DIR/app/keystore.properties
-          echo "keyPassword=$KEY_PASSWORD" >> $SRC_DIR/app/keystore.properties
+          echo "keyPassword=$STORE_PASSWORD" >> $SRC_DIR/app/keystore.properties
           perl -0777 -pi -e 's/(versionCode\s*=\s*)\d+/$1 . $ENV{BUILD_VERSION_CODE}/e' $SRC_DIR/app/build.gradle.kts || perl -0777 -pi -e 's/(versionCode\s*=\s*)\d+/$1 . $ENV{BUILD_VERSION_CODE}/e' $SRC_DIR/build.gradle.kts
           perl -0777 -pi -e 's/(versionName\s*=\s*")[^"]+/$1 . $ENV{BUILD_VERSION_NAME}/e' $SRC_DIR/app/build.gradle.kts || perl -0777 -pi -e 's/(versionName\s*=\s*")[^"]+/$1 . $ENV{BUILD_VERSION_NAME}/e' $SRC_DIR/build.gradle.kts
           grep -n "versionCode\|versionName" $SRC_DIR/app/build.gradle.kts $SRC_DIR/build.gradle.kts || true
